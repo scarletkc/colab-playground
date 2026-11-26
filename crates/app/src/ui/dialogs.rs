@@ -32,12 +32,18 @@ use crate::{
 };
 
 pub const SWITCH_NOTHING_SELECTOR: &str = "switch-nothing";
+pub const SWITCH_SESSIONS_WATCHED_SELECTOR: &str = "switch-sessions-watched";
+pub const SWITCH_SESSIONS_UNWATCHED_SELECTOR: &str = "switch-sessions-unwatched";
 pub const SWITCH_UNMANAGED_UNKNOWN_SELECTOR: &str = "switch-unmanaged-unknown";
 /// Selector of the line saying that Colab may end a runtime the switch leaves running.
 pub const SWITCH_COLAB_MAY_END_SELECTOR: &str = "switch-colab-may-end";
 
 pub fn switch_session_selector(name: &str) -> String {
     format!("switch-session {name}")
+}
+
+pub fn switch_session_deadline_selector(name: &str) -> String {
+    format!("switch-session-deadline {name}")
 }
 
 pub fn render(
@@ -251,33 +257,57 @@ fn impact_list(impact: &SwitchImpact, now: SystemTime, state: &AppState, cx: &Ap
                 ))
             }));
     }
-    if !impact.sessions_left_running.is_empty() {
+    let (watched, unwatched): (Vec<_>, Vec<_>) = impact
+        .sessions_left_running
+        .iter()
+        .map(|session| {
+            let deadline = session
+                .watchdog
+                .as_ref()
+                .and_then(|watchdog| watchdog.enforced_deadline());
+            (session, deadline)
+        })
+        .partition(|(_, deadline)| deadline.is_some());
+    if !watched.is_empty() {
         list = list
-            .child(Paragraph::new(tr(cx, keys::SWITCH_SESSIONS)))
-            .children(impact.sessions_left_running.iter().map(|session| {
+            .child(tagged(
+                SWITCH_SESSIONS_WATCHED_SELECTOR,
+                Paragraph::new(tr(cx, keys::SWITCH_SESSIONS)),
+            ))
+            .children(watched.into_iter().map(|(session, deadline)| {
                 let hardware = tr(cx, format::accelerator_key(session.accelerator)).to_string();
-                let deadline = session
-                    .watchdog
-                    .as_ref()
-                    .and_then(|w| w.deadline)
-                    .and_then(|d| d.duration_since(now).ok());
-                let text = match deadline {
-                    Some(left) => tr_args(
-                        cx,
-                        keys::SWITCH_SESSION_DEADLINE,
-                        &[
-                            ("name", &session.name),
-                            ("hardware", &hardware),
-                            ("time", &format::duration(cx, left)),
-                        ],
-                    ),
-                    None => tr_args(
-                        cx,
-                        keys::SWITCH_SESSION,
-                        &[("name", &session.name), ("hardware", &hardware)],
-                    ),
-                };
-                tagged(switch_session_selector(&session.name), item(text))
+                let left = deadline
+                    .and_then(|at| at.duration_since(now).ok())
+                    .unwrap_or_default();
+                let row = item(tr_args(
+                    cx,
+                    keys::SWITCH_SESSION_DEADLINE,
+                    &[
+                        ("name", &session.name),
+                        ("hardware", &hardware),
+                        ("time", &format::duration(cx, left)),
+                    ],
+                ));
+                tagged(
+                    switch_session_selector(&session.name),
+                    tagged(switch_session_deadline_selector(&session.name), row),
+                )
+            }));
+    }
+    if !unwatched.is_empty() {
+        list = list
+            .child(tagged(
+                SWITCH_SESSIONS_UNWATCHED_SELECTOR,
+                Paragraph::new(tr(cx, keys::SWITCH_SESSIONS_UNWATCHED)),
+            ))
+            .children(unwatched.into_iter().map(|(session, _)| {
+                let hardware = tr(cx, format::accelerator_key(session.accelerator)).to_string();
+                let row = item(tr_args(
+                    cx,
+                    keys::SWITCH_SESSION,
+                    &[("name", &session.name), ("hardware", &hardware)],
+                ));
+                tagged(switch_session_selector(&session.name), row)
             }));
     }
     // Nothing of the app's stays connected to a runtime the switch leaves running (its forwards
