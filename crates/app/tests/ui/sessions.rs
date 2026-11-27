@@ -1513,7 +1513,10 @@ fn the_form_shows_an_a100s_burn_rate_for_each_card(cx: &mut TestAppContext) {
         i18n::{keys, tr, tr_args},
         ui::provision_form::rate_selector,
     };
-    use colab_playground_core::{mock::mock_rate, usage::published_rate};
+    use colab_playground_core::{
+        mock::mock_rate,
+        usage::{MEASURE_HOLD, published_rate},
+    };
     let mut app = TestApp::scenario(cx, MockScenario::single());
     let pick = |app: &mut TestApp<'_>, high_mem, min_vram_mib| {
         app.update(|state, cx| {
@@ -1563,6 +1566,8 @@ fn the_form_shows_an_a100s_burn_rate_for_each_card(cx: &mut TestAppContext) {
     app.click(NEW_SESSION_START);
     assert!(matches!(phase(&mut app), Some(ProvisionPhase::Ready(_))));
     app.update(|state, cx| state.close_overlay(cx));
+    app.advance(MEASURE_HOLD);
+    app.update(|state, cx| state.refresh_usage(true, cx));
     open_new_session(&mut app);
     pick(&mut app, false, None);
     assert!(card(&mut app, 40, Some(mock_rate(Accelerator::A100))));
