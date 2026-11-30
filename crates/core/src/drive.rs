@@ -412,10 +412,11 @@ impl Connection<'_> {
                 };
                 if let Some(error) = stop {
                     // The kernel may still wait for its answer: the user's, or how handing the
-                    // consent over went. Lines not read yet say more.
+                    // consent over went. Lines not read yet say more, some of them maybe still
+                    // on their way from the wrapper: read until it has been quiet for a moment.
                     let asked = waiting.take().is_some();
                     let mut open = asked || handing_over;
-                    while let Ok(line) = child.recv_line(Duration::ZERO) {
+                    while let Ok(line) = child.recv_line(POLL) {
                         match mark(&line.text) {
                             Some(Mark::Requested) => {
                                 open = true;
