@@ -1698,9 +1698,8 @@ impl Backend for RealBackend {
         target: &RuntimeRef,
         runtime: Duration,
         cancel: &CancelToken,
-    ) -> Result<WatchdogInfo> {
+    ) -> Result<Extension> {
         self.move_auto_stop(target, |_| Ok(runtime), cancel)
-            .map(|set| set.watchdog)
     }
 
     fn cancel_auto_stop(&self, target: &RuntimeRef, cancel: &CancelToken) -> Result<()> {

@@ -528,7 +528,7 @@ fn set_auto_stop_after_cancel_starts_the_watchdog_again() {
     assert_eq!(vm(&f)["running"], false);
 
     let hour = Duration::from_secs(3600);
-    let info = f.b.set_auto_stop(&rt.id, hour, &nc()).unwrap();
+    let info = f.b.set_auto_stop(&rt.id, hour, &nc()).unwrap().watchdog;
     assert!(info.armed && !info.cancelled && info.deadline.is_some());
     assert_eq!(info.idle_timeout, Some(Duration::from_secs(900)));
     let starts = f.watchdog_starts();
@@ -553,7 +553,12 @@ fn set_auto_stop_after_cancel_starts_the_watchdog_again() {
     assert!(rt.auto_stop_at.is_some());
 
     // A running watchdog only gets the new deadline.
-    assert!(f.b.set_auto_stop(&rt.id, 2 * hour, &nc()).unwrap().armed);
+    assert!(
+        f.b.set_auto_stop(&rt.id, 2 * hour, &nc())
+            .unwrap()
+            .watchdog
+            .armed
+    );
     assert_eq!(f.watchdog_starts().len(), 2);
 
     // One that exited without a cancel is started again too.
@@ -566,7 +571,12 @@ fn set_auto_stop_after_cancel_starts_the_watchdog_again() {
             a["watchdog"]["running"] = json!(false);
         }
     });
-    assert!(f.b.set_auto_stop(&rt.id, hour, &nc()).unwrap().armed);
+    assert!(
+        f.b.set_auto_stop(&rt.id, hour, &nc())
+            .unwrap()
+            .watchdog
+            .armed
+    );
     assert_eq!(f.watchdog_starts().len(), 3);
 
     // It cannot be started: the call says the stop is not on the runtime and
@@ -574,7 +584,7 @@ fn set_auto_stop_after_cancel_starts_the_watchdog_again() {
     f.b.cancel_auto_stop(&rt.id, &nc()).unwrap();
     f.knob("watchdog_start_fails", json!(true));
     let half = hour / 2;
-    let info = f.b.set_auto_stop(&rt.id, half, &nc()).unwrap();
+    let info = f.b.set_auto_stop(&rt.id, half, &nc()).unwrap().watchdog;
     assert!(!info.armed && !info.cancelled);
     assert_eq!(info.deadline, None);
     assert_eq!(
@@ -593,7 +603,12 @@ fn set_auto_stop_after_cancel_starts_the_watchdog_again() {
 
     // Once it can start, trying again puts the stop back on the runtime.
     f.knob("watchdog_start_fails", json!(false));
-    assert!(f.b.set_auto_stop(&rt.id, hour, &nc()).unwrap().armed);
+    assert!(
+        f.b.set_auto_stop(&rt.id, hour, &nc())
+            .unwrap()
+            .watchdog
+            .armed
+    );
     assert_eq!(vm(&f)["running"], true);
 }
 

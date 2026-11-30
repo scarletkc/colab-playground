@@ -382,7 +382,7 @@ pub trait Backend: Send + Sync {
     /// not running (cancelled, exited, or never started) is started again
     /// the way provisioning starts it, with the new deadline and the
     /// session's tracked idle rule, and the cancel is cleared. The returned
-    /// [`WatchdogInfo`] is also recorded in the ledger.
+    /// watchdog info is also recorded in the ledger.
     ///
     /// If that start fails, the result is what provisioning reports when it
     /// cannot start the watchdog: the call still succeeds, and the returned
@@ -390,6 +390,8 @@ pub trait Backend: Send + Sync {
     /// the runtime. The app-side runtime limit is recorded in either case, so
     /// the guard still stops the runtime at the new time while the app runs;
     /// recording it never makes a runtime bill longer than not recording it.
+    /// The returned [`Extension`] says when that limit was set, so the caller
+    /// knows the new auto-stop without listing again.
     ///
     /// Errors (with nothing recorded) are those of reaching the runtime, e.g.
     /// `AccountNotActive` or `SessionGone`.
@@ -398,7 +400,7 @@ pub trait Backend: Send + Sync {
         target: &RuntimeRef,
         runtime: Duration,
         cancel: &CancelToken,
-    ) -> Result<WatchdogInfo>;
+    ) -> Result<Extension>;
     /// Cancels the VM watchdog's deadline (active account only). The watchdog
     /// exits without releasing the runtime; the ledger records it as
     /// cancelled and not armed, and drops the app-side runtime limit.

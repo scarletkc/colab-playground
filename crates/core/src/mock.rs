@@ -1664,9 +1664,8 @@ impl Backend for MockBackend {
         target: &RuntimeRef,
         runtime: Duration,
         cancel: &CancelToken,
-    ) -> Result<WatchdogInfo> {
+    ) -> Result<Extension> {
         self.move_auto_stop(target, |_| Ok(runtime), cancel)
-            .map(|set| set.watchdog)
     }
 
     fn cancel_auto_stop(&self, target: &RuntimeRef, cancel: &CancelToken) -> Result<()> {
@@ -3253,9 +3252,9 @@ mod tests {
             watchdog_restart_fails: true,
             ..d()
         });
-        assert!(!m.set_auto_stop(&big, hour, &nc()).unwrap().armed);
+        assert!(!m.set_auto_stop(&big, hour, &nc()).unwrap().watchdog.armed);
         off();
-        assert!(m.set_auto_stop(&big, hour, &nc()).unwrap().armed);
+        assert!(m.set_auto_stop(&big, hour, &nc()).unwrap().watchdog.armed);
     }
 
     fn tracked_watchdog(m: &MockBackend, name: &str) -> (Runtime, WatchdogInfo) {
@@ -3293,7 +3292,7 @@ mod tests {
 
         // "Set auto-stop": the watchdog runs on the runtime again.
         let hour = Duration::from_secs(3600);
-        let info = m.set_auto_stop(&rt.id, hour, &nc()).unwrap();
+        let info = m.set_auto_stop(&rt.id, hour, &nc()).unwrap().watchdog;
         assert!(info.armed && !info.cancelled);
         assert_eq!(info.idle_timeout, Some(Duration::from_secs(900)));
         let (rt, wd) = tracked_watchdog(&m, "t4-wd");
@@ -3307,7 +3306,7 @@ mod tests {
             ..MockFailures::default()
         });
         let before = m.now();
-        let info = m.set_auto_stop(&rt.id, hour, &nc()).unwrap();
+        let info = m.set_auto_stop(&rt.id, hour, &nc()).unwrap().watchdog;
         assert!(!info.armed && !info.cancelled);
         assert_eq!(info.deadline, None);
         assert_eq!(info.idle_timeout, Some(Duration::from_secs(900)));
@@ -3324,12 +3323,12 @@ mod tests {
         // Trying again once it can start works; after that the running
         // watchdog is only moved, so the switch no longer matters.
         m.set_failures(MockFailures::default());
-        assert!(m.set_auto_stop(&rt.id, hour, &nc()).unwrap().armed);
+        assert!(m.set_auto_stop(&rt.id, hour, &nc()).unwrap().watchdog.armed);
         m.set_failures(MockFailures {
             watchdog_restart_fails: true,
             ..MockFailures::default()
         });
-        let info = m.set_auto_stop(&rt.id, hour * 2, &nc()).unwrap();
+        let info = m.set_auto_stop(&rt.id, hour * 2, &nc()).unwrap().watchdog;
         assert!(info.armed);
         assert_eq!(info.deadline, Some(m.now() + hour * 2));
     }
@@ -3361,7 +3360,7 @@ mod tests {
         assert_eq!(Some(set.auto_stop_at()), rt.auto_stop_at);
 
         // Setting an auto-stop counts from now, whatever time was left.
-        let info = m.set_auto_stop(&rt.id, hour, &nc()).unwrap();
+        let info = m.set_auto_stop(&rt.id, hour, &nc()).unwrap().watchdog;
         let set_stop = m.now() + hour;
         assert_eq!(info.deadline, Some(set_stop));
         clock.advance(hour / 2);
@@ -3447,7 +3446,12 @@ mod tests {
             watchdog_restart_fails: true,
             ..MockFailures::default()
         });
-        assert!(!m.set_auto_stop(&rt.id, 3 * limit, &nc()).unwrap().armed);
+        assert!(
+            !m.set_auto_stop(&rt.id, 3 * limit, &nc())
+                .unwrap()
+                .watchdog
+                .armed
+        );
         m.set_failures(MockFailures::default());
         let before = entry(&m);
         refused(&m, limit);

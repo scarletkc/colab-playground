@@ -33,6 +33,9 @@ pub struct SessionsState {
     /// A listing was asked for while one ran: what that one finds may be older than the change
     /// behind the request, so one more follows it.
     pub(crate) relist: bool,
+    /// How many listings have begun, so that a refresh can tell one begun after its usage came
+    /// back from one begun before.
+    pub(crate) listings: u64,
     pub(crate) now: Option<SystemTime>,
     pub(crate) ended: Vec<Ended>,
     pub(crate) warnings: HashMap<RuntimeRef, Vec<Concern>>,
@@ -161,11 +164,14 @@ impl AppState {
             return;
         }
         self.sessions.relist = false;
+        self.sessions.listings += 1;
+        let listing = self.sessions.listings;
         self.run_backend(
             Op::Runtimes,
             cx,
             |backend, cancel| Ok((backend.runtimes(cancel)?, backend.tunnels(), backend.now())),
-            |state, result, cx| {
+            move |state, result, cx| {
+                let failed = result.as_ref().err().cloned();
                 match result {
                     Ok((view, tunnels, now)) => {
                         state.sessions.now = Some(now);
@@ -191,6 +197,7 @@ impl AppState {
                 if std::mem::take(&mut state.sessions.relist) {
                     state.load_runtimes(cx);
                 }
+                state.operations_listed(Some(listing), failed.as_ref());
                 state.listed_for_feedback(cx);
                 cx.notify();
             },
@@ -422,20 +429,36 @@ impl AppState {
         let Some(by) = self.rearm_duration() else {
             return;
         };
+        self.set_auto_stop_for(target, by, None, cx);
+    }
+
+    /// [`Self::set_auto_stop`] `by` from now, for the command-line operation `operation` when
+    /// there is one. The caller has checked that `target` is listed without an auto-stop and
+    /// that its auto-stop is not being changed already.
+    pub(super) fn set_auto_stop_for(
+        &mut self,
+        target: RuntimeRef,
+        by: Duration,
+        operation: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let work_target = target.clone();
         self.run_backend(
             Op::Extend(key_of(&target)),
             cx,
             move |backend, cancel| backend.set_auto_stop(&work_target, by, cancel),
             move |state, result, cx| {
+                if let Some(id) = &operation {
+                    state.operation_extended(id, result.as_ref());
+                }
                 match result {
-                    Ok(info) => {
+                    Ok(set) => {
                         let title = tr_args(
                             cx,
                             keys::AUTO_STOP_SET,
                             &[("time", &format::duration(cx, by))],
                         );
-                        state.toast_auto_stop(title, info.armed, cx);
+                        state.toast_auto_stop(title, set.watchdog.armed, cx);
                         state.load_runtimes(cx);
                     }
                     Err(error) => state.toast_error(&error, cx),

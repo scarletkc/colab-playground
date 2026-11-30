@@ -105,7 +105,7 @@ pub(super) const MESSAGES: Messages = &[
     (SETTINGS_CONTROL_CHANGES_TITLE, "変更も許可"),
     (
         SETTINGS_CONTROL_CHANGES_DESCRIPTION,
-        "オンにすると、それらのプログラムが使用中のアカウントでランタイムを開始し、その自動停止を延長し、ポートを転送できるほか、保存済みのどのアカウントのランタイムも停止できます。ランタイムは停止するまでコンピューティング ユニットを消費します。既定値と上限はそのまま適用され、変更できるのはこのウィンドウだけです。",
+        "オンにすると、それらのプログラムが使用中のアカウントでランタイムを開始し、その自動停止を延長または設定し、ポートを転送できるほか、保存済みのどのアカウントのランタイムも停止し、使用量を更新し、保存済みのアカウントを切り替えることができます。ランタイムは停止するまでコンピューティング ユニットを消費します。既定値と上限はそのまま適用され、変更できるのはこのウィンドウだけです。",
     ),
     (SETTINGS_CONTROL_PROGRAM_TITLE, "実行するプログラム"),
     (
@@ -143,6 +143,18 @@ pub(super) const MESSAGES: Messages = &[
     (
         CTL_CLOSING_FORWARD_TOAST,
         "コマンド ラインからの指示で localhost:{port} の転送を閉じています",
+    ),
+    (
+        CTL_SETTING_AUTO_STOP_TOAST,
+        "コマンド ラインからの指示で {name} に自動停止を設定しています",
+    ),
+    (
+        CTL_REFRESHING_TOAST,
+        "コマンド ラインからの指示で使用量とランタイムを更新しています",
+    ),
+    (
+        CTL_SWITCHING_TOAST,
+        "コマンド ラインからの指示で {email} に切り替えています",
     ),
     (
         TOAST_OPEN_FOLDER_FAILED_TITLE,
