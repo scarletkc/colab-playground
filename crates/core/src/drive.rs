@@ -392,7 +392,8 @@ impl Connection<'_> {
         // Colab may get the consent any moment: the kernel asked, or the user said they allowed
         // access, and the CLI has not shown a page or said how handing it over went.
         let mut handing_over = false;
-        // Told to stop while it waited for the user: when, and what the attempt ends with.
+        // Told to stop while the kernel waited for its answer: when, and what the attempt ends
+        // with.
         let mut stopping: Option<(Instant, Error)> = None;
         loop {
             if stopping.is_none() {
@@ -410,27 +411,39 @@ impl Connection<'_> {
                     None
                 };
                 if let Some(error) = stop {
-                    // Lines not read yet may say that the CLI asks the user, or how handing the
-                    // consent over went.
-                    let mut asking = waiting.take().is_some();
-                    let mut given = handing_over;
+                    // The kernel may still wait for its answer: the user's, or how handing the
+                    // consent over went. Lines not read yet say more.
+                    let asked = waiting.take().is_some();
+                    let mut open = asked || handing_over;
                     while let Ok(line) = child.recv_line(Duration::ZERO) {
                         match mark(&line.text) {
-                            Some(Mark::Requested | Mark::HandedOver) => given = true,
-                            Some(Mark::Consent(_)) => {
-                                asking = true;
-                                given = false;
+                            Some(Mark::Requested) => {
+                                open = true;
+                                handing_over = true;
                             }
-                            Some(Mark::NotHandedOver | Mark::Failed(_)) => given = false,
+                            Some(Mark::Consent(_)) => {
+                                open = true;
+                                handing_over = false;
+                            }
+                            Some(Mark::HandedOver) => {
+                                open = false;
+                                handing_over = false;
+                                (self.handed_over)();
+                            }
+                            Some(Mark::NotHandedOver | Mark::Failed(_)) => {
+                                open = false;
+                                handing_over = false;
+                            }
                             _ => {}
                         }
                     }
-                    // Asking the user, the CLI tells the kernel no and ends; otherwise it hands
-                    // over or mounts, which nothing here can take back.
-                    if asking && child.write_stdin(b"cancel\n").is_ok() {
+                    // Until then the CLI is let be: at the page it tells the kernel no, and
+                    // otherwise it hands the consent over and is ended once it said so. Past
+                    // that, it mounts, which nothing here can take back.
+                    if open && child.write_stdin(b"cancel\n").is_ok() {
                         stopping = Some((Instant::now(), error));
                     } else {
-                        if given {
+                        if handing_over {
                             (self.handed_over)();
                         }
                         child.kill();
@@ -441,6 +454,9 @@ impl Connection<'_> {
             if let Some((at, _)) = &stopping
                 && at.elapsed() > CANCEL_GRACE
             {
+                if handing_over {
+                    (self.handed_over)();
+                }
                 child.kill();
                 break;
             }
@@ -465,17 +481,26 @@ impl Connection<'_> {
                 Ok(line) => {
                     match mark(&line.text) {
                         Some(Mark::Requested) => handing_over = true,
-                        Some(Mark::Consent(url)) if stopping.is_none() => {
+                        Some(Mark::Consent(url)) => {
                             handing_over = false;
-                            waiting = Some((
-                                self.consents.wait(self.account, self.session),
-                                Instant::now(),
-                            ));
-                            step(DriveStep::Consent { url });
+                            // Told to stop, the CLI reads `cancel` at this page.
+                            if stopping.is_none() {
+                                waiting = Some((
+                                    self.consents.wait(self.account, self.session),
+                                    Instant::now(),
+                                ));
+                                step(DriveStep::Consent { url });
+                            }
                         }
                         Some(Mark::HandedOver) => {
                             handing_over = false;
                             (self.handed_over)();
+                            if stopping.is_some() {
+                                // The kernel has its answer, and the mount goes on without the
+                                // CLI.
+                                child.kill();
+                                break;
+                            }
                         }
                         Some(Mark::NotHandedOver) => {
                             handing_over = false;

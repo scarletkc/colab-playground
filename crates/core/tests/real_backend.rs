@@ -1232,7 +1232,7 @@ fn a_run_stopped_once_colab_has_the_consent_leaves_drive_on_record() {
 }
 
 #[test]
-fn a_run_stopped_while_the_cli_may_hand_the_consent_over_leaves_drive_on_record() {
+fn a_run_stopped_during_the_hand_over_lets_the_cli_answer_the_kernel() {
     let f = fixture();
     f.adopt_alice();
     f.install_drive_plugin();
@@ -1251,10 +1251,17 @@ fn a_run_stopped_while_the_cli_may_hand_the_consent_over_leaves_drive_on_record(
         std::thread::sleep(Duration::from_millis(50));
     }
     cancel.cancel();
-    let error = run.join().unwrap().unwrap_err();
+    // Time for the stop to land while the hand-over is held.
+    std::thread::sleep(Duration::from_millis(500));
     f.knob("drive_handover_hold", json!(false));
+    let error = run.join().unwrap().unwrap_err();
     assert!(error.is(ErrorKind::Cancelled), "{error:?}");
-    assert!(f.drive_on_record("drv1"), "Colab may have the consent");
+    assert_eq!(
+        f.server()["drive_handover_resumed"],
+        json!(true),
+        "ended at once, the CLI would leave the kernel without an answer"
+    );
+    assert!(f.drive_on_record("drv1"), "Colab has the consent");
     assert!(no_runs(&f), "the script never started");
     assert_eq!(
         f.assignments("alice").len(),

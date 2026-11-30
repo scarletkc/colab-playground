@@ -20,6 +20,13 @@ REQUEST_HEADER = {"msg_id": "request-1", "msg_type": "colab_request"}
 REQUEST_ID = 7
 
 
+def _note(key):
+    """Sets `key` in the fake server state, for a test to see."""
+    s = fc.server()
+    s[key] = True
+    fc.save_server(s)
+
+
 def show_drive_auth_url(uri):
     sys.stdout.write("\n[colab] REQUIRED: Google Drive Authorization needed.\nPlease visit:\n\n%s\n\n" % uri)
     sys.stdout.flush()
@@ -118,14 +125,13 @@ def run_automation(name, op, code, allow_stdin=False, path=None, timeout=None, d
                         input()
                     except Exception:  # noqa: BLE001
                         pass
-        # `drive_handover_hold` stops here for a test, which sees it held.
+        # `drive_handover_hold` stops here for a test, which sees it held and let go.
         if fc.knob("drive_handover_hold"):
-            s = fc.server()
-            s["drive_handover_held"] = True
-            fc.save_server(s)
+            _note("drive_handover_held")
             end = time.time() + 60
             while fc.knob("drive_handover_hold") and time.time() < end:
                 time.sleep(0.05)
+            _note("drive_handover_resumed")
         sys.stdout.write("[colab] Authorizing VM...\n")
         if fc.knob("drive_consent"):
             sys.stdout.write("[colab] Credentials propagated. Resuming mount...\n")
