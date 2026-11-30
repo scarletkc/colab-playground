@@ -35,6 +35,7 @@ const DRIVE_MOUNT_PY: &str = include_str!("../assets/drive_mount.py");
 
 /// What [`DRIVE_MOUNT_PY`] prints for the app.
 const CONSENT: &str = "[colab-playground] drive consent:";
+const REQUESTED: &str = "[colab-playground] drive consent requested";
 const HANDED_OVER: &str = "[colab-playground] drive consent handed over";
 const NOT_HANDED_OVER: &str = "[colab-playground] drive consent not handed over";
 const CANCELLED: &str = "[colab-playground] drive mount cancelled";
@@ -256,6 +257,7 @@ pub fn mount_request(
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Mark {
     Consent(String),
+    Requested,
     HandedOver,
     NotHandedOver,
     Cancelled,
@@ -268,6 +270,9 @@ fn mark(line: &str) -> Option<Mark> {
     if let Some(url) = line.strip_prefix(CONSENT) {
         let url = url.trim();
         return (!url.is_empty()).then(|| Mark::Consent(url.to_owned()));
+    }
+    if line.starts_with(REQUESTED) {
+        return Some(Mark::Requested);
     }
     if line.starts_with(HANDED_OVER) {
         return Some(Mark::HandedOver);
@@ -384,7 +389,8 @@ impl Connection<'_> {
         let mut attempt = Attempt::default();
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let mut waiting: Option<(Waiting<'_>, Instant)> = None;
-        // Told to go on, the CLI has not said yet whether Colab got the consent.
+        // Colab may get the consent any moment: the kernel asked, or the user said they allowed
+        // access, and the CLI has not shown a page or said how handing it over went.
         let mut handing_over = false;
         // Told to stop while it waited for the user: when, and what the attempt ends with.
         let mut stopping: Option<(Instant, Error)> = None;
@@ -411,8 +417,10 @@ impl Connection<'_> {
                         let mut given = handing_over;
                         while let Ok(line) = child.recv_line(Duration::ZERO) {
                             match mark(&line.text) {
-                                Some(Mark::HandedOver) => given = true,
-                                Some(Mark::NotHandedOver) => given = false,
+                                Some(Mark::Requested | Mark::HandedOver) => given = true,
+                                Some(Mark::Consent(_) | Mark::NotHandedOver | Mark::Failed(_)) => {
+                                    given = false;
+                                }
                                 _ => {}
                             }
                         }
@@ -451,7 +459,9 @@ impl Connection<'_> {
                 }
                 Ok(line) => {
                     match mark(&line.text) {
+                        Some(Mark::Requested) => handing_over = true,
                         Some(Mark::Consent(url)) if stopping.is_none() => {
+                            handing_over = false;
                             waiting = Some((
                                 self.consents.wait(self.account, self.session),
                                 Instant::now(),
@@ -466,7 +476,10 @@ impl Connection<'_> {
                             handing_over = false;
                             attempt.missed = true;
                         }
-                        Some(Mark::Failed(why)) => attempt.failed = Some(why),
+                        Some(Mark::Failed(why)) => {
+                            handing_over = false;
+                            attempt.failed = Some(why);
+                        }
                         Some(Mark::Unsupported(what)) => attempt.unsupported = Some(what),
                         _ => {}
                     }
@@ -522,6 +535,7 @@ mod tests {
     fn the_wrapper_prints_what_this_reads() {
         for line in [
             CONSENT,
+            REQUESTED,
             HANDED_OVER,
             NOT_HANDED_OVER,
             CANCELLED,
@@ -539,6 +553,7 @@ mod tests {
             Some(Mark::Consent("https://accounts.google.com/x?y=1".into()))
         );
         assert_eq!(mark("[colab-playground] drive consent:"), None);
+        assert_eq!(mark(REQUESTED), Some(Mark::Requested));
         assert_eq!(mark(HANDED_OVER), Some(Mark::HandedOver));
         assert_eq!(mark(NOT_HANDED_OVER), Some(Mark::NotHandedOver));
         assert_eq!(mark(CANCELLED), Some(Mark::Cancelled));

@@ -15,8 +15,9 @@ recorded for the session.
 The CLI answers the kernel's request for the consent only when handing it over worked. Left
 unanswered, the kernel waits two minutes and then mounts Drive without it, and every `colab exec`
 on the runtime waits behind it. Here the kernel gets an error whenever the CLI leaves it
-unanswered or the user cancels, so `drive.mount` ends at once. When the CLI did answer, a line
-says so: Colab has the consent from then on, whatever becomes of the mount.
+unanswered or the user cancels, so `drive.mount` ends at once. A line says when the kernel asks,
+since the CLI hands the consent over at once when Colab has it already, and another when the CLI
+did answer: Colab has the consent from then on, whatever becomes of the mount.
 
 Every line meant for the app goes to stdout and starts with `[colab-playground]`.
 """
@@ -28,6 +29,7 @@ import sys
 
 # The app matches these (crates/core/src/drive.rs).
 CONSENT = "[colab-playground] drive consent:"
+REQUESTED = "[colab-playground] drive consent requested"
 HANDED_OVER = "[colab-playground] drive consent handed over"
 NOT_HANDED_OVER = "[colab-playground] drive consent not handed over"
 CANCELLED = "[colab-playground] drive mount cancelled"
@@ -119,6 +121,8 @@ def answering(hook):
 
     def run(message, client):
         watched = _Client(client)
+        if message.get("content", {}).get("request", {}).get("authType") == "dfs_ephemeral":
+            say(REQUESTED)
         try:
             handled = hook(message, watched)
         except Cancelled:

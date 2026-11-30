@@ -118,6 +118,14 @@ def run_automation(name, op, code, allow_stdin=False, path=None, timeout=None, d
                         input()
                     except Exception:  # noqa: BLE001
                         pass
+        # `drive_handover_hold` stops here for a test, which sees it held.
+        if fc.knob("drive_handover_hold"):
+            s = fc.server()
+            s["drive_handover_held"] = True
+            fc.save_server(s)
+            end = time.time() + 60
+            while fc.knob("drive_handover_hold") and time.time() < end:
+                time.sleep(0.05)
         sys.stdout.write("[colab] Authorizing VM...\n")
         if fc.knob("drive_consent"):
             sys.stdout.write("[colab] Credentials propagated. Resuming mount...\n")

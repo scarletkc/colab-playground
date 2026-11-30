@@ -1232,6 +1232,38 @@ fn a_run_stopped_once_colab_has_the_consent_leaves_drive_on_record() {
 }
 
 #[test]
+fn a_run_stopped_while_the_cli_may_hand_the_consent_over_leaves_drive_on_record() {
+    let f = fixture();
+    f.adopt_alice();
+    f.install_drive_plugin();
+    f.provision("drv1", Accelerator::None);
+    // Allowed before, so the CLI hands the consent over without a page, and takes its time.
+    f.knob("drive_consent", json!(true));
+    f.knob("drive_handover_hold", json!(true));
+    let cancel = CancelToken::new();
+    let (tx, _rx) = channel();
+    let (b, token) = (f.b.clone(), cancel.clone());
+    let spec = f.drive_run(true, Some("drv1"));
+    let run = std::thread::spawn(move || b.run_plugin(spec, tx, &token));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while f.server()["drive_handover_held"] != json!(true) {
+        assert!(Instant::now() < deadline, "the hand-over never started");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    cancel.cancel();
+    let error = run.join().unwrap().unwrap_err();
+    f.knob("drive_handover_hold", json!(false));
+    assert!(error.is(ErrorKind::Cancelled), "{error:?}");
+    assert!(f.drive_on_record("drv1"), "Colab may have the consent");
+    assert!(no_runs(&f), "the script never started");
+    assert_eq!(
+        f.assignments("alice").len(),
+        1,
+        "a runtime the run did not start stays"
+    );
+}
+
+#[test]
 fn cancelling_at_the_consent_page_answers_the_kernel_and_gives_back_a_new_runtime() {
     let f = fixture();
     f.adopt_alice();
