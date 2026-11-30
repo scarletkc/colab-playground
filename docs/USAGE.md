@@ -301,8 +301,8 @@ What the answers hold:
   `auto_stop_at` (the earliest stop the app or the runtime will make),
   `auto_stop_on_runtime_at` (when the runtime stops itself, also with the app closed; `null`
   when nothing on the runtime does, so the stop holds only while the app runs; it can be a
-  little later than `auto_stop_at`), `drive_connected_at` (when the app connected the user's
-  Google Drive to it, for a plugin; `null` when the app did not), `policy` (`max_runtime`, `max_spend_cu`,
+  little later than `auto_stop_at`), `drive_connected_at` (when the app gave it access to the
+  user's Google Drive, for a plugin; `null` when the app did not), `policy` (`max_runtime`, `max_spend_cu`,
   `min_balance_cu`, `idle_timeout`), `stopping`, `warnings` (limits close to being reached),
   `stop_failure` (the cost guard could not stop it: it is still billing) and `tunnels` (each with
   its `spec`, `state` and `healthy`).

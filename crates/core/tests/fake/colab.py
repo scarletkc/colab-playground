@@ -297,6 +297,11 @@ def cmd_exec(state_path, args):
         else:
             i += 1
     s, ep, a = lookup(state_path, name, session)
+    # As in the real one, the first exec starts the session's kernel, recorded with the session.
+    records = load_state(state_path)
+    if not records[session].get("kernel_id"):
+        records[session]["kernel_id"] = "kernel-" + ep
+        save_state(state_path, records)
     code = sys.stdin.read()
     if not code.strip():
         return 0
@@ -433,6 +438,7 @@ def main():
     if argv[:1] == ["--config"]:
         state_path = argv[1]
         argv = argv[2:]
+    fc.CLI_STATE_FILE = state_path
     if not argv:
         err("Usage: colab [OPTIONS] COMMAND [ARGS]...")
         return 2

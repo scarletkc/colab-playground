@@ -1,13 +1,15 @@
 """Stand-in for google-colab-cli 0.8.0's `colab_cli.commands.automation`, for the drive wrapper.
 
 Only `drivemount` is here, built like the real one: its hook reads `show_drive_auth_url`, `open`
-and `sys.stdin` from this module when it runs, which is what the wrapper replaces. A simulated
-kernel stands in for `drive.mount`: it asks for the consent and mounts once it gets it, or ends
-with the error it was answered. Whether the user allowed access is the server knob
-`drive_consent`; what the kernel was answered is kept with the runtime in the fake state.
+and `sys.stdin` from this module when it runs, which is what the wrapper replaces, and its runtime
+gets no kernel, which the wrapper fills in. A simulated kernel stands in for `drive.mount`: it asks
+for the consent and mounts once it gets it, or ends with the error it was answered. Whether the
+user allowed access is the server knob `drive_consent`; what the kernel was answered, and which
+kernel it was (`null` for one the CLI would start), is kept with the runtime in the fake state.
 """
 
 import sys
+import time
 
 import fake_common as fc
 
@@ -46,8 +48,10 @@ class _KernelClient:
 class ColabRuntime:
     """The runtime's kernel; `drive` is the runtime's record of its Drive in the fake state."""
 
-    def __init__(self, url, token, session_name=None, history=None, drive=None):
+    def __init__(self, url, token, session_name=None, history=None, kernel_id=None, session_id=None,
+                 on_kernel_started=None, on_session_started=None, drive=None):
         self.session_name = session_name
+        self.kernel_id = kernel_id
         self.drive = drive
         self.colab_request_hook = None
 
@@ -72,6 +76,7 @@ class ColabRuntime:
         answer = answers[0] if answers else None
         self.drive.setdefault("answers", []).append(
             None if answer is None else ("error" if "error" in answer else "ok"))
+        self.drive.setdefault("kernels", []).append(self.kernel_id)
         if answer is not None and "error" in answer:
             return [{"output_type": "error", "ename": "MessageError", "evalue": answer["error"],
                      "traceback": ["MessageError: %s" % answer["error"]]}]
@@ -82,6 +87,10 @@ class ColabRuntime:
             # Unanswered, the real kernel waits two minutes and mounts without the consent.
             return [{"output_type": "error", "ename": "ValueError", "evalue": "mount failed",
                      "traceback": ["ValueError: mount failed"]}]
+        # Mounting takes a while; `drive_mount_hold` stretches that time for a test.
+        end = time.time() + 60
+        while fc.knob("drive_mount_hold") and time.time() < end:
+            time.sleep(0.05)
         self.drive["mounted"] = True
         return [{"text": "Mounted at /content/drive\n"}]
 

@@ -441,7 +441,9 @@ fn drive_card(form: &RunForm, state: &AppState, handle: &Entity<AppState>, cx: &
             InlineMessage::new(Severity::Warning, tr(cx, keys::RUN_DRIVE_ON)).into_any_element()
         }
         (true, true) => Caption::new(tr(cx, keys::RUN_DRIVE_ON_CONNECTED)).into_any_element(),
-        (false, _) => Caption::new(tr(cx, keys::RUN_DRIVE_OFF)).into_any_element(),
+        // Off does not take Drive away from a runtime that has it.
+        (false, true) => Caption::new(tr(cx, keys::RUN_DRIVE_OFF_CONNECTED)).into_any_element(),
+        (false, false) => Caption::new(tr(cx, keys::RUN_DRIVE_OFF)).into_any_element(),
     };
     Card::new()
         .header(CardHeader::new(tr(cx, keys::RUN_DRIVE_TITLE)))

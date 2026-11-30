@@ -749,6 +749,7 @@ catalog_keys! {
     RUN_DRIVE_ON => "app.b15.run_drive_on",
     RUN_DRIVE_ON_CONNECTED => "app.b15.run_drive_on_connected",
     RUN_DRIVE_OFF => "app.b15.run_drive_off",
+    RUN_DRIVE_OFF_CONNECTED => "app.b15.run_drive_off_connected",
     RUN_TARGET_DRIVE => "app.b15.run_target_drive",
     RUN_DRIVE_CONNECTING => "app.b15.run_drive_connecting",
     RUN_DRIVE_CONSENT => "app.b15.run_drive_consent",

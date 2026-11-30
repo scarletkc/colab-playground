@@ -2240,8 +2240,9 @@ impl RealBackend {
             .history_redact(session, secrets, &CancelToken::new())
     }
 
-    /// Connects the user's Google Drive to `session` ([`drive::Connection`]) and records it in
-    /// the ledger; returns the folder holding the user's files.
+    /// Connects the user's Google Drive to `session` ([`drive::Connection`]) and returns the
+    /// folder holding the user's files. The ledger records it from the moment Colab may have the
+    /// consent, even when the run ends before the mount.
     fn connect_drive(
         &self,
         account: &AccountId,
@@ -2258,6 +2259,13 @@ impl RealBackend {
                 step,
             });
         };
+        let record = || {
+            let now = self.inner.now();
+            // Changed in memory either way; a write that failed is made by the next one.
+            let _ = self.inner.st().ledger.update(account, session, |e| {
+                e.drive_connected_at.get_or_insert(now);
+            });
+        };
         let folder = drive::Connection {
             cli: &cli,
             python: &python,
@@ -2265,13 +2273,11 @@ impl RealBackend {
             account,
             session,
             consents: &self.inner.drive_consents,
+            handed_over: &record,
         }
         .connect(&step, cancel)?;
-        let now = self.inner.now();
-        // Changed in memory either way; a write that failed is made by the next one.
-        let _ = self.inner.st().ledger.update(account, session, |e| {
-            e.drive_connected_at.get_or_insert(now);
-        });
+        // Also when it was connected already.
+        record();
         Ok(folder)
     }
 

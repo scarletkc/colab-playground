@@ -888,6 +888,12 @@ impl MockBackend {
                 step,
             });
         };
+        let record = || {
+            let now = self.now_();
+            let _ = self.w().ledger.update(account, session, |e| {
+                e.drive_connected_at.get_or_insert(now);
+            });
+        };
         step(DriveStep::Connecting);
         self.step(cancel)?;
         let connected = self
@@ -913,18 +919,18 @@ impl MockBackend {
                 }
                 drop(waiting);
                 step(DriveStep::Connecting);
-                self.step(cancel)?;
                 if !miss {
+                    // Colab has the consent: the runtime keeps it even if the run ends here.
+                    record();
+                    self.step(cancel)?;
                     break;
                 }
+                self.step(cancel)?;
                 miss = false;
                 step(DriveStep::Missed);
             }
         }
-        let now = self.now_();
-        let _ = self.w().ledger.update(account, session, |e| {
-            e.drive_connected_at.get_or_insert(now);
-        });
+        record();
         step(DriveStep::Connected {
             folder: MOCK_DRIVE_FOLDER.into(),
         });

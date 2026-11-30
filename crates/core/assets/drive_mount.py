@@ -8,20 +8,27 @@ browser, and waits for Enter on /dev/tty, else on stdin, before it hands the con
 Here the URL comes out as one line for the app and no browser opens, and Enter is read from stdin
 alone: the app writes `continue` there once the user says access is allowed, or `cancel`.
 
+The CLI runs `drive.mount` in a kernel it starts for the call and leaves running when it
+disconnects, one more on the runtime with every call. Here it runs in the kernel `colab exec`
+recorded for the session.
+
 The CLI answers the kernel's request for the consent only when handing it over worked. Left
 unanswered, the kernel waits two minutes and then mounts Drive without it, and every `colab exec`
 on the runtime waits behind it. Here the kernel gets an error whenever the CLI leaves it
-unanswered or the user cancels, so `drive.mount` ends at once.
+unanswered or the user cancels, so `drive.mount` ends at once. When the CLI did answer, a line
+says so: Colab has the consent from then on, whatever becomes of the mount.
 
 Every line meant for the app goes to stdout and starts with `[colab-playground]`.
 """
 
 import builtins
 import errno
+import inspect
 import sys
 
 # The app matches these (crates/core/src/drive.rs).
 CONSENT = "[colab-playground] drive consent:"
+HANDED_OVER = "[colab-playground] drive consent handed over"
 NOT_HANDED_OVER = "[colab-playground] drive consent not handed over"
 CANCELLED = "[colab-playground] drive mount cancelled"
 FAILED = "[colab-playground] drive consent failed:"
@@ -125,15 +132,31 @@ def answering(hook):
         if handled and not watched.stdin_channel.answered:
             refuse(message, client)
             say(NOT_HANDED_OVER)
+        elif handled:
+            say(HANDED_OVER)
         return handled
 
     return run
 
 
+def recorded_kernel(session):
+    """The kernel `colab exec` recorded for `session`, once it ran there."""
+    from colab_cli.common import state  # noqa: PLC0415
+
+    return getattr(state.store.get(session), "kernel_id", None)
+
+
 def guarded(runtime_class):
-    """The CLI's runtime class, with every hook it is given made `answering`."""
+    """The CLI's runtime class, in the session's kernel, with every hook it is given made
+    `answering`."""
 
     class Runtime(runtime_class):
+        def __init__(self, *args, **kwargs):
+            session = kwargs.get("session_name")
+            if kwargs.get("kernel_id") is None and session:
+                kwargs["kernel_id"] = recorded_kernel(session)
+            super().__init__(*args, **kwargs)
+
         @property
         def colab_request_hook(self):
             return self.__dict__.get("_cpg_hook")
@@ -159,6 +182,18 @@ def main():
     ]
     if missing:
         say("%s: no automation.%s" % (UNSUPPORTED, ", automation.".join(missing)))
+        return 3
+    # Which session the CLI's hook runs for, and the kernel this file has it use.
+    parameters = inspect.signature(automation.ColabRuntime).parameters
+    unknown = [name for name in ("session_name", "kernel_id") if name not in parameters]
+    if unknown:
+        say("%s: automation.ColabRuntime takes no %s" % (UNSUPPORTED, ", ".join(unknown)))
+        return 3
+    try:
+        # Where `colab exec` records the session's kernel.
+        from colab_cli.common import state  # noqa: F401, PLC0415
+    except Exception as exc:  # noqa: BLE001
+        say("%s: colab_cli.common.state (%s)" % (UNSUPPORTED, type(exc).__name__))
         return 3
     automation.show_drive_auth_url = show_consent
     automation.open = no_terminal

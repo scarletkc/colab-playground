@@ -981,14 +981,40 @@ impl Fixture {
             .collect()
     }
 
-    /// What the kernel of `session`'s runtime was answered each time it asked for the consent.
-    fn drive_answers(&self, session: &str) -> Value {
+    /// What the fake keeps about the Drive of `session`'s runtime.
+    fn drive_record(&self, session: &str) -> Value {
         let (_, a) = self
             .assignments("alice")
             .into_iter()
             .find(|(_, a)| a["session"] == session)
             .unwrap();
-        a["drive"]["answers"].clone()
+        a["drive"].clone()
+    }
+
+    /// What the kernel of `session`'s runtime was answered each time it asked for the consent.
+    fn drive_answers(&self, session: &str) -> Value {
+        self.drive_record(session)["answers"].clone()
+    }
+
+    /// The kernel each Drive mount on `session`'s runtime ran in; `null` for one the CLI started.
+    fn drive_kernels(&self, session: &str) -> Value {
+        self.drive_record(session)["kernels"].clone()
+    }
+
+    /// The kernel `colab exec` recorded for `session` in `account`'s CLI state file.
+    fn recorded_kernel(&self, account: &AccountId, session: &str) -> Value {
+        let state = std::fs::read_to_string(self.state_file(account)).unwrap();
+        serde_json::from_str::<Value>(&state).unwrap()[session]["kernel_id"].clone()
+    }
+
+    /// Whether the ledger has Drive connected to `session`'s runtime.
+    fn drive_on_record(&self, session: &str) -> bool {
+        self.b.runtimes(&nc()).unwrap().runtimes.iter().any(|r| {
+            r.id.name.as_deref() == Some(session)
+                && r.tracked
+                    .as_ref()
+                    .is_some_and(|t| t.drive_connected_at.is_some())
+        })
     }
 }
 
@@ -1136,7 +1162,7 @@ fn drive_is_connected_once_the_user_allows_access_and_its_folder_reaches_the_scr
 #[test]
 fn a_consent_colab_did_not_get_is_asked_for_again_without_keeping_the_kernel_waiting() {
     let f = fixture();
-    f.adopt_alice();
+    let alice = f.adopt_alice();
     f.install_drive_plugin();
     let (result, events) = run_answering(&f, f.drive_run(true, None), &nc(), |n, account, s| {
         // The first time the user says so before allowing access.
@@ -1162,9 +1188,46 @@ fn a_consent_colab_did_not_get_is_asked_for_again_without_keeping_the_kernel_wai
     );
     // The CLI left the kernel without an answer the first time; the wrapper answered no.
     assert_eq!(f.drive_answers(&out.session), json!(["error", "ok"]));
+    // Both tries ran in the kernel `colab exec` uses, which leaves no kernel behind.
+    let kernel = f.recorded_kernel(&alice.id, &out.session);
+    assert!(kernel.is_string(), "{kernel}");
+    assert_eq!(f.drive_kernels(&out.session), json!([kernel, kernel]));
     assert_eq!(
         f.server()["runs"][&out.run_id]["env"]["PLUGIN_DRIVE_DIR"],
         DRIVE_FOLDER
+    );
+}
+
+#[test]
+fn a_run_stopped_once_colab_has_the_consent_leaves_drive_on_record() {
+    let f = fixture();
+    f.adopt_alice();
+    f.install_drive_plugin();
+    f.provision("drv1", Accelerator::None);
+    // Allowed before, so no page; the mount then takes its time.
+    f.knob("drive_consent", json!(true));
+    f.knob("drive_mount_hold", json!(true));
+    let cancel = CancelToken::new();
+    let (tx, _rx) = channel();
+    let (b, token) = (f.b.clone(), cancel.clone());
+    let spec = f.drive_run(true, Some("drv1"));
+    let run = std::thread::spawn(move || b.run_plugin(spec, tx, &token));
+    // On record while the mount still runs.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !f.drive_on_record("drv1") {
+        assert!(Instant::now() < deadline, "Drive never went on record");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    cancel.cancel();
+    let error = run.join().unwrap().unwrap_err();
+    f.knob("drive_mount_hold", json!(false));
+    assert!(error.is(ErrorKind::Cancelled), "{error:?}");
+    assert!(f.drive_on_record("drv1"), "the runtime keeps the consent");
+    assert!(no_runs(&f), "the script never started");
+    assert_eq!(
+        f.assignments("alice").len(),
+        1,
+        "a runtime the run did not start stays"
     );
 }
 
@@ -1185,6 +1248,7 @@ fn cancelling_at_the_consent_page_answers_the_kernel_and_gives_back_a_new_runtim
         "the kernel waits no more"
     );
     assert!(no_runs(&f), "the script never started");
+    assert!(!f.drive_on_record("drv1"), "Colab never got the consent");
     assert_eq!(
         f.assignments("alice").len(),
         1,

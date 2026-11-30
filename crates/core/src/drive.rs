@@ -35,6 +35,7 @@ const DRIVE_MOUNT_PY: &str = include_str!("../assets/drive_mount.py");
 
 /// What [`DRIVE_MOUNT_PY`] prints for the app.
 const CONSENT: &str = "[colab-playground] drive consent:";
+const HANDED_OVER: &str = "[colab-playground] drive consent handed over";
 const NOT_HANDED_OVER: &str = "[colab-playground] drive consent not handed over";
 const CANCELLED: &str = "[colab-playground] drive mount cancelled";
 const FAILED: &str = "[colab-playground] drive consent failed:";
@@ -255,6 +256,7 @@ pub fn mount_request(
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Mark {
     Consent(String),
+    HandedOver,
     NotHandedOver,
     Cancelled,
     Failed(String),
@@ -266,6 +268,9 @@ fn mark(line: &str) -> Option<Mark> {
     if let Some(url) = line.strip_prefix(CONSENT) {
         let url = url.trim();
         return (!url.is_empty()).then(|| Mark::Consent(url.to_owned()));
+    }
+    if line.starts_with(HANDED_OVER) {
+        return Some(Mark::HandedOver);
     }
     if line.starts_with(NOT_HANDED_OVER) {
         return Some(Mark::NotHandedOver);
@@ -302,6 +307,9 @@ pub struct Connection<'a> {
     pub account: &'a AccountId,
     pub session: &'a str,
     pub consents: &'a Consents,
+    /// Called when Colab may have the consent: from then on code on the runtime can reach the
+    /// user's Drive, whatever becomes of the mount or the run.
+    pub handed_over: &'a dyn Fn(),
 }
 
 impl Connection<'_> {
@@ -376,6 +384,8 @@ impl Connection<'_> {
         let mut attempt = Attempt::default();
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let mut waiting: Option<(Waiting<'_>, Instant)> = None;
+        // Told to go on, the CLI has not said yet whether Colab got the consent.
+        let mut handing_over = false;
         // Told to stop while it waited for the user: when, and what the attempt ends with.
         let mut stopping: Option<(Instant, Error)> = None;
         loop {
@@ -397,6 +407,18 @@ impl Connection<'_> {
                     // Waiting for the user, the CLI tells the kernel no and ends; otherwise it
                     // hands over or mounts, which nothing here can take back.
                     if waiting.take().is_none() || child.write_stdin(b"cancel\n").is_err() {
+                        // A line not read yet may say whether Colab got the consent.
+                        let mut given = handing_over;
+                        while let Ok(line) = child.recv_line(Duration::ZERO) {
+                            match mark(&line.text) {
+                                Some(Mark::HandedOver) => given = true,
+                                Some(Mark::NotHandedOver) => given = false,
+                                _ => {}
+                            }
+                        }
+                        if given {
+                            (self.handed_over)();
+                        }
                         child.kill();
                         return Err(error);
                     }
@@ -416,6 +438,7 @@ impl Connection<'_> {
                     return Err(e);
                 }
                 attempt.consented = true;
+                handing_over = true;
                 step(DriveStep::Connecting);
             }
             match child.recv_line(POLL) {
@@ -435,7 +458,14 @@ impl Connection<'_> {
                             ));
                             step(DriveStep::Consent { url });
                         }
-                        Some(Mark::NotHandedOver) => attempt.missed = true,
+                        Some(Mark::HandedOver) => {
+                            handing_over = false;
+                            (self.handed_over)();
+                        }
+                        Some(Mark::NotHandedOver) => {
+                            handing_over = false;
+                            attempt.missed = true;
+                        }
                         Some(Mark::Failed(why)) => attempt.failed = Some(why),
                         Some(Mark::Unsupported(what)) => attempt.unsupported = Some(what),
                         _ => {}
@@ -446,6 +476,9 @@ impl Connection<'_> {
                 Err(RecvTimeoutError::Timeout) => {}
             }
             if started.elapsed() > ATTEMPT_LIMIT {
+                if handing_over {
+                    (self.handed_over)();
+                }
                 child.kill();
                 return Err(
                     Error::new(ErrorKind::Timeout).detail("`colab drivemount` did not end in time")
@@ -487,7 +520,14 @@ mod tests {
 
     #[test]
     fn the_wrapper_prints_what_this_reads() {
-        for line in [CONSENT, NOT_HANDED_OVER, CANCELLED, FAILED, UNSUPPORTED] {
+        for line in [
+            CONSENT,
+            HANDED_OVER,
+            NOT_HANDED_OVER,
+            CANCELLED,
+            FAILED,
+            UNSUPPORTED,
+        ] {
             assert!(DRIVE_MOUNT_PY.contains(&format!("\"{line}\"")), "{line}");
         }
     }
@@ -499,6 +539,7 @@ mod tests {
             Some(Mark::Consent("https://accounts.google.com/x?y=1".into()))
         );
         assert_eq!(mark("[colab-playground] drive consent:"), None);
+        assert_eq!(mark(HANDED_OVER), Some(Mark::HandedOver));
         assert_eq!(mark(NOT_HANDED_OVER), Some(Mark::NotHandedOver));
         assert_eq!(mark(CANCELLED), Some(Mark::Cancelled));
         assert_eq!(

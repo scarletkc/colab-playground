@@ -52,6 +52,7 @@ DEFAULT_KNOBS = {
     "keyring_locked": False,        # keyring reads fail
     "cli_api_broken": False,        # colab_cli cannot be imported
     "drive_consent": False,         # the user allowed access to Google Drive (fake_automation)
+    "drive_mount_hold": False,      # a Drive mount waits while set, once it has the consent
     "keyring_during_refresh": None,  # {"<service>\u0000<user>": value or null}, applied by the next token refresh
 }
 
@@ -258,6 +259,26 @@ def run_cli():
     runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "colab"), run_name="__main__")
 
 
+# The session records of the fake `colab` running in this process (its `--config`), which it sets.
+CLI_STATE_FILE = None
+
+
+class _SessionStore:
+    """`colab_cli.common.state.store`: the session records of the fake `colab` in this process."""
+
+    def get(self, name):
+        try:
+            with open(CLI_STATE_FILE) as fh:
+                record = json.load(fh).get(name)
+        except (OSError, TypeError, ValueError):
+            return None
+        return None if record is None else types.SimpleNamespace(**record)
+
+
+class _CliState:
+    store = _SessionStore()
+
+
 # ---------------------------------------------------------------- fake modules
 
 
@@ -266,8 +287,8 @@ class _FakeKeyringBackend:
 
 
 def install_fake_modules():
-    """Stand-ins for keyring, google-auth, requests, colab_cli.client, colab_cli.cli and
-    colab_cli.commands.automation."""
+    """Stand-ins for keyring, google-auth, requests, colab_cli.client, colab_cli.cli,
+    colab_cli.common and colab_cli.commands.automation."""
 
     errors = types.ModuleType("keyring.errors")
 
@@ -395,8 +416,8 @@ def install_fake_modules():
     if knob("cli_api_broken"):
         # `None` in sys.modules makes `import colab_cli` raise ImportError, so
         # a real installation can never be picked up instead.
-        for name in ("colab_cli", "colab_cli.client", "colab_cli.cli", "colab_cli.commands",
-                     "colab_cli.commands.automation"):
+        for name in ("colab_cli", "colab_cli.client", "colab_cli.cli", "colab_cli.common",
+                     "colab_cli.commands", "colab_cli.commands.automation"):
             modules[name] = None
     else:
         colab_cli = types.ModuleType("colab_cli")
@@ -405,14 +426,18 @@ def install_fake_modules():
         client.Prod = Prod
         cli = types.ModuleType("colab_cli.cli")
         cli.main = run_cli
+        common = types.ModuleType("colab_cli.common")
+        common.state = _CliState()
         commands = types.ModuleType("colab_cli.commands")
         commands.automation = _load_automation()
         colab_cli.client = client
         colab_cli.cli = cli
+        colab_cli.common = common
         colab_cli.commands = commands
         modules["colab_cli"] = colab_cli
         modules["colab_cli.client"] = client
         modules["colab_cli.cli"] = cli
+        modules["colab_cli.common"] = common
         modules["colab_cli.commands"] = commands
         modules["colab_cli.commands.automation"] = commands.automation
 

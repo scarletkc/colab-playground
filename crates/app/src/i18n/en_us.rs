@@ -1380,9 +1380,13 @@ pub(super) const MESSAGES: Messages = &[
     ),
     (
         RUN_DRIVE_ON_CONNECTED,
-        "Drive is connected on this session already, so the plugin gets its folder without asking you again.",
+        "Drive is connected on this session already, so the plugin gets its folder without asking you again, unless Drive was disconnected since.",
     ),
     (RUN_DRIVE_OFF, "The plugin runs without your Google Drive."),
+    (
+        RUN_DRIVE_OFF_CONNECTED,
+        "Drive is connected on this session already, so the plugin can reach it even with this off.",
+    ),
     (
         RUN_TARGET_DRIVE,
         "Google Drive is connected on {name}. Until it stops, any code on it, this plugin included, can read, change and delete everything in your Drive.",

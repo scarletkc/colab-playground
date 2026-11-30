@@ -1167,9 +1167,13 @@ pub(super) const MESSAGES: Messages = &[
     ),
     (
         RUN_DRIVE_ON_CONNECTED,
-        "这个会话已经连接了云端硬盘，插件会直接拿到它的文件夹，不再询问你。",
+        "这个会话已经连接了云端硬盘，除非之后断开过，插件会直接拿到它的文件夹，不再询问你。",
     ),
     (RUN_DRIVE_OFF, "插件不会用到你的 Google 云端硬盘。"),
+    (
+        RUN_DRIVE_OFF_CONNECTED,
+        "这个会话已经连接了云端硬盘，即使关闭这个开关，插件也能访问它。",
+    ),
     (
         RUN_TARGET_DRIVE,
         "{name} 上已连接 Google 云端硬盘。在它停止前，它上面的任何代码（包括这个插件）都能读取、修改和删除你云端硬盘中的所有内容。",
