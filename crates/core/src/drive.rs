@@ -410,27 +410,32 @@ impl Connection<'_> {
                     None
                 };
                 if let Some(error) = stop {
-                    // Waiting for the user, the CLI tells the kernel no and ends; otherwise it
-                    // hands over or mounts, which nothing here can take back.
-                    if waiting.take().is_none() || child.write_stdin(b"cancel\n").is_err() {
-                        // A line not read yet may say whether Colab got the consent.
-                        let mut given = handing_over;
-                        while let Ok(line) = child.recv_line(Duration::ZERO) {
-                            match mark(&line.text) {
-                                Some(Mark::Requested | Mark::HandedOver) => given = true,
-                                Some(Mark::Consent(_) | Mark::NotHandedOver | Mark::Failed(_)) => {
-                                    given = false;
-                                }
-                                _ => {}
+                    // Lines not read yet may say that the CLI asks the user, or how handing the
+                    // consent over went.
+                    let mut asking = waiting.take().is_some();
+                    let mut given = handing_over;
+                    while let Ok(line) = child.recv_line(Duration::ZERO) {
+                        match mark(&line.text) {
+                            Some(Mark::Requested | Mark::HandedOver) => given = true,
+                            Some(Mark::Consent(_)) => {
+                                asking = true;
+                                given = false;
                             }
+                            Some(Mark::NotHandedOver | Mark::Failed(_)) => given = false,
+                            _ => {}
                         }
+                    }
+                    // Asking the user, the CLI tells the kernel no and ends; otherwise it hands
+                    // over or mounts, which nothing here can take back.
+                    if asking && child.write_stdin(b"cancel\n").is_ok() {
+                        stopping = Some((Instant::now(), error));
+                    } else {
                         if given {
                             (self.handed_over)();
                         }
                         child.kill();
                         return Err(error);
                     }
-                    stopping = Some((Instant::now(), error));
                 }
             }
             if let Some((at, _)) = &stopping
