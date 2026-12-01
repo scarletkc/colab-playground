@@ -17,6 +17,7 @@
 //! an id that the client follows with further requests, so no connection waits on one.
 
 mod ctl;
+mod mcp;
 mod owner;
 
 use std::{
@@ -31,11 +32,16 @@ use colab_playground_core::{
 use serde::{Deserialize, Serialize};
 
 pub use ctl::{CtlArgs, CtlError, Outcome, parse_args, run as run_ctl, usage as ctl_usage};
+pub use mcp::{run as run_mcp, usage as mcp_usage};
 pub use owner::{Claim, Owner, Service, answer, claim, claim_within, listen, mark_quitting, serve};
 
 /// The first argument that makes the program a client instead of the app. The same program,
 /// because Windows ships one exe that self-update replaces whole.
 pub const CTL_COMMAND: &str = "ctl";
+
+/// The first argument that makes the program an MCP server over standard input and output, the
+/// commands of `ctl` as its tools; a client like `ctl`, for the same reason.
+pub const MCP_COMMAND: &str = "mcp";
 
 /// Bumped when a request or a response changes in a way an older copy would misread. Not for a
 /// new command: an older owner refuses a command it does not know as `invalid_request`, and a
@@ -136,7 +142,7 @@ pub struct StartArgs {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StopArgs {
-    /// A session name or an endpoint, as `sessions` lists them.
+    /// A session name, a name in the Colab CLI or an endpoint, as `sessions` lists them.
     pub runtime: String,
     /// An account's email or id, for a name that more than one account has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -152,7 +158,7 @@ pub struct StopArgs {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExtendArgs {
-    /// A session name or an endpoint, as `sessions` lists them.
+    /// A session name, a name in the Colab CLI or an endpoint, as `sessions` lists them.
     pub runtime: String,
     /// An account's email or id, for a name that more than one account has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -197,7 +203,7 @@ pub struct CloseForwardArgs {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetAutoStopArgs {
-    /// A session name or an endpoint, as `sessions` lists them.
+    /// A session name, a name in the Colab CLI or an endpoint, as `sessions` lists them.
     pub runtime: String,
     /// An account's email or id, for a name that more than one account has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -303,7 +309,7 @@ pub enum Code {
     AutoStopChanging,
     /// More time is left before the runtime's auto-stop than an extension adds.
     ExtensionNotDue,
-    /// The runtime has no session name to forward it by (it was opened in the browser).
+    /// The runtime has no session name to forward it by (such as one opened in the browser).
     UnnamedRuntime,
     /// Another forward of the app listens on that port of this computer.
     PortInUse,

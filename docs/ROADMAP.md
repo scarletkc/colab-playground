@@ -50,7 +50,6 @@ control from the command line, and nothing changes until they also allow changes
   looks at. The app already keeps running behind its tray icon once its window is closed
   ([USAGE.md](USAGE.md#closing-the-window)), but it always starts with one, and it needs a desktop
   to show the icon.
-- **An MCP layer** over the same commands, for agents that speak MCP.
 - **Running code on a runtime and transferring files** to and from it.
 
 ### Plugins worth writing

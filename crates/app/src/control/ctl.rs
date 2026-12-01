@@ -54,7 +54,7 @@ const COMMANDS: [&str; 14] = [
     "operation",
     "cancel",
 ];
-const RUNTIME: &str = "a runtime: its session name or endpoint, as `sessions` lists them";
+const RUNTIME: &str = "a runtime: its session name, its name in the Colab CLI or its endpoint, as `sessions` lists them";
 const ACCOUNT: &str = "an account: its email or id, as `accounts` lists them";
 const LOCAL_PORT: &str = "the port on this computer that the forward listens on";
 const OPERATION_ID: &str = "the operation's id, as the command that began it answered";
@@ -124,13 +124,23 @@ impl fmt::Display for CtlError {
 impl std::error::Error for CtlError {}
 
 /// The hardware `--hardware` takes, as the CLI names it (`CPU` for none).
-fn hardware_choices(separator: &str) -> String {
+pub(super) fn hardware_labels() -> impl Iterator<Item = &'static str> {
     Accelerator::ALL
+        .into_iter()
         .map(|accelerator| match accelerator {
             Accelerator::None => "CPU",
             other => other.as_str(),
         })
-        .join(separator)
+}
+
+/// The commands `ctl` offers, for the test that gives each of them an MCP tool.
+#[cfg(test)]
+pub(super) fn commands() -> &'static [&'static str] {
+    &COMMANDS
+}
+
+fn hardware_choices(separator: &str) -> String {
+    hardware_labels().collect::<Vec<_>>().join(separator)
 }
 
 /// How to call `ctl`, printed with any argument error and for `--help`.
@@ -159,7 +169,8 @@ pub fn usage() -> String {
 Prints the running Colab Playground's answer as one line of JSON. It must allow control from
 the command line (Settings); the commands that take --yes need it to allow changes too, and
 without --yes they change nothing and answer with what they would do. <runtime> is a session
-name or endpoint as `sessions` lists them, <account> an email or id as `accounts` lists them.
+name, a name in the Colab CLI or an endpoint as `sessions` lists them (after --, for a name that
+starts with -), <account> an email or id as `accounts` lists them.
 A change answers with an operation <id>; a wait that runs out leaves the operation running."
     )
 }
@@ -176,6 +187,64 @@ fn port(flag: &'static str, value: &str, expected: &str) -> Result<u16, CtlError
             value: value.to_owned(),
             expected: expected.to_owned(),
         })
+}
+
+// The checks of one value, shared with the arguments of the MCP tools (`flag` names the value in
+// the error), so both refuse what the other refuses.
+
+pub(super) fn check_hardware(flag: &'static str, value: &str) -> Result<Accelerator, CtlError> {
+    Accelerator::from_label(value).ok_or_else(|| CtlError::InvalidValue {
+        flag,
+        value: value.to_owned(),
+        expected: format!("one of {}", hardware_choices(", ")),
+    })
+}
+
+pub(super) fn check_name(flag: &'static str, value: &str) -> Result<(), CtlError> {
+    validate_session_name(value).map_err(|_| CtlError::InvalidValue {
+        flag,
+        value: value.to_owned(),
+        expected: NAME_RULE.to_owned(),
+    })
+}
+
+pub(super) fn check_seconds(flag: &'static str, value: &str) -> Result<Duration, CtlError> {
+    value
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .and_then(|secs| Duration::try_from_secs_f64(secs).ok())
+        .ok_or_else(|| CtlError::InvalidValue {
+            flag,
+            value: value.to_owned(),
+            expected: "a number of seconds".to_owned(),
+        })
+}
+
+/// A port on the runtime, where 8080 is Colab's own.
+pub(super) fn check_runtime_port(flag: &'static str, value: &str) -> Result<u16, CtlError> {
+    let expected = format!("{PORT_RULE} other than {RESERVED_VM_PORT}, which Colab keeps");
+    match port(flag, value, &expected)? {
+        RESERVED_VM_PORT => Err(CtlError::InvalidValue {
+            flag,
+            value: value.to_owned(),
+            expected,
+        }),
+        port => Ok(port),
+    }
+}
+
+/// A port on this computer.
+pub(super) fn check_port(flag: &'static str, value: &str) -> Result<u16, CtlError> {
+    port(flag, value, PORT_RULE)
+}
+
+pub(super) fn check_health(flag: &'static str, value: &str) -> Result<(), CtlError> {
+    validate_health_path(value).map_err(|_| CtlError::InvalidValue {
+        flag,
+        value: value.to_owned(),
+        expected: HEALTH_RULE.to_owned(),
+    })
 }
 
 /// The value of `flag`: after `=`, or the next argument unless that is a flag too.
@@ -251,6 +320,11 @@ pub fn parse_args<S: AsRef<str>>(
                 health = Some(value_of("--health", inline, &mut rest)?);
                 given.push("--health");
             }
+            ("--", None) => {
+                // A name from the Colab CLI can start with `-`: after `--`, nothing is a flag.
+                words.extend(rest.by_ref());
+                break;
+            }
             _ if arg.starts_with('-') => return Err(CtlError::UnknownArgument(arg.to_owned())),
             _ => words.push(arg),
         }
@@ -291,60 +365,22 @@ pub fn parse_args<S: AsRef<str>>(
         }
     }
     let accelerator = hardware
-        .map(|value| {
-            Accelerator::from_label(value).ok_or_else(|| CtlError::InvalidValue {
-                flag: "--hardware",
-                value: value.to_owned(),
-                expected: format!("one of {}", hardware_choices(", ")),
-            })
-        })
+        .map(|value| check_hardware("--hardware", value))
         .transpose()?;
-    if let Some(value) = name
-        && validate_session_name(value).is_err()
-    {
-        return Err(CtlError::InvalidValue {
-            flag: "--name",
-            value: value.to_owned(),
-            expected: NAME_RULE.to_owned(),
-        });
+    if let Some(value) = name {
+        check_name("--name", value)?;
     }
     let wait = wait
-        .map(|value| {
-            value
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .and_then(|secs| Duration::try_from_secs_f64(secs).ok())
-                .ok_or_else(|| CtlError::InvalidValue {
-                    flag: "--wait",
-                    value: value.to_owned(),
-                    expected: "a number of seconds".to_owned(),
-                })
-        })
+        .map(|value| check_seconds("--wait", value))
         .transpose()?;
-    // The runtime's port 8080 is Colab's own.
-    let on_runtime = format!("{PORT_RULE} other than {RESERVED_VM_PORT}, which Colab keeps");
     let remote_port = remote_port
-        .map(|value| match port("--port", value, &on_runtime)? {
-            RESERVED_VM_PORT => Err(CtlError::InvalidValue {
-                flag: "--port",
-                value: value.to_owned(),
-                expected: on_runtime.clone(),
-            }),
-            port => Ok(port),
-        })
+        .map(|value| check_runtime_port("--port", value))
         .transpose()?;
     let local_port = local_port
-        .map(|value| port("--local-port", value, PORT_RULE))
+        .map(|value| check_port("--local-port", value))
         .transpose()?;
-    if let Some(path) = health
-        && validate_health_path(path).is_err()
-    {
-        return Err(CtlError::InvalidValue {
-            flag: "--health",
-            value: path.to_owned(),
-            expected: HEALTH_RULE.to_owned(),
-        });
+    if let Some(path) = health {
+        check_health("--health", path)?;
     }
     if help {
         return Ok(None);
@@ -422,9 +458,9 @@ pub struct Outcome {
 }
 
 /// Exit code of a request the owner (or the lack of one) refused.
-const FAILED: i32 = 1;
+pub(super) const FAILED: i32 = 1;
 /// Exit code of a command line that was not checked out, as for the app itself.
-const MISUSED: i32 = 2;
+pub(super) const MISUSED: i32 = 2;
 
 /// Runs `ctl` with `args` (after `ctl`). `backend_env` and `config_override` are the values of
 /// `COLAB_PLAYGROUND_BACKEND` and `COLAB_PLAYGROUND_CONFIG_DIR`.
@@ -451,27 +487,40 @@ pub fn run<S: AsRef<str>>(
             };
         }
     };
-    let answer = match state_dir(parsed.flavor, config_override) {
-        Some(dir) => {
-            let ask = || request(&dir, parsed.flavor, parsed.command.clone());
-            match parsed.wait {
-                Some(wait) => wait_for(ask, wait, WAIT_POLL, thread::sleep),
-                None => ask(),
-            }
-        }
-        None => Err(Response::failure(
-            Some(parsed.flavor),
-            Code::NotRunning,
-            Some("no folder for this backend's state was found".to_owned()),
-        )),
-    };
-    let answer = answer.unwrap_or_else(|failure| serde_json::to_value(failure).unwrap_or_default());
+    let dir = state_dir(parsed.flavor, config_override);
+    let answer = ask(dir.as_deref(), parsed.flavor, &parsed.command, parsed.wait);
     let ok = answer.get("ok") == Some(&serde_json::Value::Bool(true));
     Outcome {
         stdout: line(&answer),
         stderr: None,
         code: if ok { 0 } else { FAILED },
     }
+}
+
+/// Asks the owner of `dir`'s state on `flavor` (`None`: no folder holds it) and, given `wait`,
+/// follows the operation in the answer for that long. Returns what `ctl` prints: a JSON object
+/// with `ok` and `backend`, a refusal included.
+pub(super) fn ask(
+    dir: Option<&Path>,
+    flavor: Flavor,
+    command: &Command,
+    wait: Option<Duration>,
+) -> serde_json::Value {
+    let answer = match dir {
+        Some(dir) => {
+            let ask = || request(dir, flavor, command.clone());
+            match wait {
+                Some(wait) => wait_for(ask, wait, WAIT_POLL, thread::sleep),
+                None => ask(),
+            }
+        }
+        None => Err(Response::failure(
+            Some(flavor),
+            Code::NotRunning,
+            Some("no folder for this backend's state was found".to_owned()),
+        )),
+    };
+    answer.unwrap_or_else(|failure| serde_json::to_value(failure).unwrap_or_default())
 }
 
 fn line(value: &serde_json::Value) -> String {
@@ -773,6 +822,27 @@ mod tests {
                 account: Some("lin@example.com".into()),
                 yes: true,
             })
+        );
+        // A name the Colab CLI took can start with `-`; after `--`, not even `--real` is a flag.
+        assert_eq!(
+            command(&["stop", "--yes", "--", "-train"]),
+            Command::Stop(StopArgs {
+                runtime: "-train".into(),
+                account: None,
+                yes: true,
+            })
+        );
+        assert_eq!(
+            parse_args(&["stop", "--", "--real"], None, DEBUG),
+            Ok(Some(CtlArgs {
+                command: Command::Stop(StopArgs {
+                    runtime: "--real".into(),
+                    account: None,
+                    yes: false,
+                }),
+                flavor: Flavor::Mock,
+                wait: None,
+            }))
         );
         assert_eq!(
             command(&["cancel", "1a2b3c4d-1"]),
