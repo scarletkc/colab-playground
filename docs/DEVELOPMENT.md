@@ -47,9 +47,10 @@ The code is the source of truth for what the app does.
    request's commit authors in `Co-authored-by` lines, but a message you write yourself, such as
    one passed to `gh pr merge --body`, drops them, so copy them in. For someone credited under
    [CONTRIBUTING.md](../CONTRIBUTING.md#issues) who has no commit in the pull request, add
-   `Co-authored-by: <login> <<id>+<login>@users.noreply.github.com>`, their GitHub no-reply
-   address, where `<id>` is what `gh api users/<login> --jq .id` prints. An account made before
-   July 18, 2017 may have the older form in
+   `Co-authored-by: <login> <address>` with the address they asked for, or else their GitHub
+   no-reply address, `<id>+<login>@users.noreply.github.com`, where `<id>` is what
+   `gh api users/<login> --jq .id` prints. An account made before July 18, 2017 may have the older
+   form in
    [GitHub's email address reference](https://docs.github.com/en/account-and-profile/reference/email-addresses-reference).
    The branch is deleted after the merge.
 
