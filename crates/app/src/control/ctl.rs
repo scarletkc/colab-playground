@@ -405,6 +405,9 @@ pub fn parse_args<S: AsRef<str>>(
         ),
         None => None,
     };
+    // Before `exec` reads its code: a command line refused for its backend never waits on
+    // standard input.
+    let kind = BackendKind::resolve(&backends, env, build).map_err(CtlError::Backend)?;
     let command = match (command, target) {
         ("start", _) => Command::Start(StartArgs {
             accelerator,
@@ -461,7 +464,6 @@ pub fn parse_args<S: AsRef<str>>(
             .find(|known| known.name() == read)
             .expect("every other command reads and takes no arguments"),
     };
-    let kind = BackendKind::resolve(&backends, env, build).map_err(CtlError::Backend)?;
     Ok(Some(CtlArgs {
         command,
         flavor: kind.flavor(),
@@ -1360,6 +1362,26 @@ mod tests {
             parsed(&["exec", "t4-91c2", "--file", "/no/such/file", "--help"]),
             Ok(None),
             "the usage reads no file"
+        );
+        assert_eq!(
+            parsed(&[
+                "exec",
+                "t4-91c2",
+                "--file",
+                "/no/such/file",
+                "--mock",
+                "--real"
+            ]),
+            Err(CtlError::Backend(BackendError::ConflictingFlags)),
+            "a backend that cannot be chosen is refused before the code is read"
+        );
+        assert_eq!(
+            parse_args(
+                &["exec", "t4-91c2", "--file", "/no/such/file"],
+                Some("fake"),
+                DEBUG
+            ),
+            Err(CtlError::Backend(BackendError::InvalidEnv("fake".into())))
         );
         assert_eq!(
             parsed(&["forward", "t4-91c2", "--bash"]),
