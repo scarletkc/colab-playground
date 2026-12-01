@@ -333,9 +333,10 @@ What the answers hold:
   `guard_error` (the last cost-guard round failed); `ended` (runtimes that ended while the app
   watched, newest first, with `reason` `user` (stopped in the window), `command_line` (by
   `ctl stop`), `guard` with its `concern`, or `vanished`). Each
-  runtime has `id` (`account`, `endpoint`, `name`: `null` for one opened in the browser or another
-  tool), `label` (the name the window shows it by: for one started with the Colab CLI, its name
-  there, which commands take too), `account_email`, `on_active_account`,
+  runtime has `id` (`account`, `endpoint`, `name`: its session name, `null` when it has none, as
+  for one opened in the browser; one the Colab CLI started before its account was added keeps the
+  CLI's name as its session name), `label` (the name the window shows it by: for one started with
+  the Colab CLI, its name there, which commands take too), `account_email`, `on_active_account`,
   `managed` (started by this app), `accelerator`, `hardware`, `gpu`, `vram_mib`, `high_mem`,
   `region`, `started_at` (for one started with the Colab CLI, when the CLI had it ready; `null`
   for one opened in the browser),
