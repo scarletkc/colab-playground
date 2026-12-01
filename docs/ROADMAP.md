@@ -48,7 +48,6 @@ from the command line, and nothing changes until they also allow changes.
   limits an agent works within), installing or removing a plugin, and updating the app.
 - **Starting without a window:** the app as an owner in the background, for a computer nobody
   looks at.
-- **An MCP layer** over the same commands, for agents that speak MCP.
 - **Running code on a runtime and transferring files** to and from it.
 
 ### Plugins worth writing
