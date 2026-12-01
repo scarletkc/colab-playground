@@ -24,10 +24,10 @@ A stopped runtime is wiped, and the guards stop runtimes on their own. A session
 - Drive: the app connects it for a plugin that asks for it, when the user chooses to
   ([PLUGINS.md](PLUGINS.md#google-drive)). The keep plan adds copying the paths into it, and
   pushing what is written there to Drive before an app-initiated stop. A runtime that has no Drive
-  yet gets it while it runs, when the user picks Drive as a target, and not from an option in the
-  New session dialog: the runtime bills while the user allows access, and a connection that fails
-  would need a retry on the running runtime anyway. Before building on the connection, see it
-  work with the Google Drive check of the [real-mode checklist](TESTING.md#real-mode-checklist).
+  yet gets it when the user picks Drive as a target, in the New session dialog or later while it
+  runs, since Colab mounts Drive at any time on a connected runtime. Before building on the
+  connection, see it work with the Google Drive check of the
+  [real-mode checklist](TESTING.md#real-mode-checklist).
 - Tokens: the CLI already passes values to the VM with `colab exec --env KEY=VALUE` (in memory,
   not on disk); that is how a Hugging Face token reaches a plugin. Colab's notebook "Secrets"
   (`google.colab.userdata`) are not exposed by the CLI.
@@ -48,8 +48,7 @@ allow changes.
   reaches a command on standard input, never as an argument.
 - **What stays in the window:** signing in, removing an account, cancelling an auto-stop (it
   loosens a cost guard), changing the defaults (the limits an agent works within), installing or
-  removing a plugin, connecting Google Drive (any code on the runtime can then read, change and
-  delete all of it), and updating the app.
+  removing a plugin, and updating the app.
 - **Starting without a window:** the app as an owner in the background, for a computer nobody
   looks at. The app already keeps running behind its tray icon once its window is closed
   ([USAGE.md](USAGE.md#closing-the-window)), but it always starts with one, and it needs a desktop
