@@ -51,7 +51,11 @@ allow changes.
   looks at.
 - **Transferring files** to and from a runtime, beside running code there (`exec`). `colab
   upload` and `colab download` put the runtime's proxy token in the text of an HTTP error, so
-  their errors must be cleaned before they reach an answer or a log.
+  their errors must be cleaned before they reach an answer or a log. Before building it, look at
+  Google's [colab-mcp](https://github.com/googlecolab/colab-mcp), an MCP server that bridges a
+  local agent to a Colab session open in the browser: compare its tool names and how it runs code
+  with `exec` and `run_code`, and say in [USAGE.md](USAGE.md#control-from-an-mcp-client) how the
+  two differ.
 
 ### Plugins worth writing
 
