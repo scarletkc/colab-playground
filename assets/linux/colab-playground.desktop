@@ -1,0 +1,19 @@
+# The launcher entry the Linux download carries in share/applications (docs/USAGE.md, "Add it to
+# the applications menu on Linux"). Exec names the program as if it were on PATH; installing the
+# entry puts the program's full path there instead. The file name and StartupWMClass are the
+# window's app id (crates/app/src/app.rs): that is how a desktop matches the running window to
+# this entry and its icon.
+[Desktop Entry]
+Type=Application
+Name=Colab Playground
+Comment=GPU and TPU runtimes on Colab, with cost guards
+Comment[ja]=Colab の GPU・TPU ランタイム（コストガード付き）
+Comment[ko]=Colab의 GPU 및 TPU 런타임(비용 보호 포함)
+Comment[zh_CN]=Colab 上的 GPU 与 TPU 运行时，附带费用保护
+Comment[zh_TW]=Colab 上的 GPU 與 TPU 執行階段，並有費用防護
+Exec=colab-playground
+Icon=colab-playground
+Terminal=false
+Categories=Development;
+Keywords=Google;Colaboratory;GPU;TPU;runtime;
+StartupWMClass=colab-playground
