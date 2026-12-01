@@ -1080,8 +1080,11 @@ seconds for the operation to end; still running after the wait is not a failure.
         name: "cancel_operation",
         title: "Cancel a start",
         description: "Cancels a runtime start that is still under way and gives back anything \
-it got, so nothing is left billing. Only a start can be cancelled. Without yes: true it cancels \
-nothing and answers with a preview.",
+it got. Only a start can be cancelled. Without yes: true it cancels nothing and answers with a \
+preview. With yes: true it answers at once; follow it with get_operation: the start ends \
+cancelled once nothing it got is left billing, or failed with orphan_suspected if a runtime \
+could not be given back. That runtime may still bill: find it with list_runtimes and stop it \
+with stop_runtime.",
         effect: Effect::Ends,
         params: &[ID_PARAM, YES_PARAM],
         build: |arguments| {
@@ -1894,6 +1897,12 @@ mod tests {
             (
                 json!({ "id": "b", "method": "tools/call", "params": get_status }),
                 json!("b"),
+            ),
+            // JSON-RPC's own example of an invalid request: no id, and a method that is not a
+            // string, so it is not a notification either.
+            (
+                json!({ "jsonrpc": "2.0", "method": 1, "params": "bar" }),
+                Value::Null,
             ),
         ] {
             let refused = answer(&line.to_string()).expect("an answer");
