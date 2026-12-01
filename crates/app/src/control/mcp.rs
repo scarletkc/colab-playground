@@ -1345,18 +1345,23 @@ mod tests {
                 assert_eq!(yes["default"], false);
             }
         }
-        let stop = &tools[5];
-        assert_eq!(stop["name"], "stop_runtime");
+        let tool = |name: &str| {
+            tools
+                .iter()
+                .find(|listed| listed["name"] == name)
+                .unwrap_or_else(|| panic!("{name} is listed"))
+        };
+        let stop = tool("stop_runtime");
         assert_eq!(stop["annotations"]["destructiveHint"], true);
         assert_eq!(stop["inputSchema"]["required"], json!(["runtime"]));
-        let start = &tools[4];
+        let start = tool("start_runtime");
         assert_eq!(start["annotations"]["destructiveHint"], false);
         assert_eq!(
             start["inputSchema"]["properties"]["hardware"]["enum"],
             json!(["CPU", "T4", "L4", "G4", "A100", "H100", "V5E1", "V6E1"])
         );
         assert_eq!(
-            tools[9]["inputSchema"]["properties"]["wait"]["maximum"],
+            tool("get_operation")["inputSchema"]["properties"]["wait"]["maximum"],
             MAX_WAIT.as_secs()
         );
         assert!(
