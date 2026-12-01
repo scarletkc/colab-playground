@@ -381,8 +381,9 @@ Changing things:
 - **`stop <runtime>`** stops a runtime on any saved account and ends its billing. `<runtime>` is a
   session name, a name in the Colab CLI or an endpoint (`id.name`, the `label` of one started with
   the Colab CLI, or `id.endpoint` in `sessions`); a runtime opened in the browser has no name, so
-  its endpoint names it. A name that two runtimes have is refused: `--account` with an email or
-  account id keeps to one account, and an endpoint names one runtime. The preview holds
+  its endpoint names it. A name that starts with `-` goes after `--`, as in `ctl stop -- -train`.
+  A name that two runtimes have is refused: `--account` with an email or account id keeps to one
+  account, and an endpoint names one runtime. The preview holds
   `runtime` (as in `sessions`) and `ends`: `billing` and `files` (everything on the runtime is
   wiped), and `port_forwards` when it has any.
 - **`extend <runtime>`** moves the auto-stop of a runtime on the active account later by what the
