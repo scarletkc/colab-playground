@@ -87,17 +87,32 @@ mod tests {
 
     use super::APP_ID;
 
-    #[test]
-    fn the_linux_launcher_entry_is_named_after_the_app_id() {
+    fn linux_launcher_entry() -> String {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(format!("../../assets/linux/{APP_ID}.desktop"));
-        let entry = fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("{} is unreadable: {error}", path.display()));
+        fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{} is unreadable: {error}", path.display()))
+    }
+
+    #[test]
+    fn the_linux_launcher_entry_is_named_after_the_app_id() {
         let wm_class = format!("StartupWMClass={APP_ID}");
         assert!(
-            entry.lines().any(|line| line == wm_class),
-            "{} lacks {wm_class}",
-            path.display()
+            linux_launcher_entry().lines().any(|line| line == wm_class),
+            "{APP_ID}.desktop lacks {wm_class}"
+        );
+    }
+
+    #[test]
+    fn the_linux_launcher_entry_describes_the_app_as_cargo_toml_does() {
+        let entry = linux_launcher_entry();
+        let comments: Vec<&str> = entry
+            .lines()
+            .filter(|line| line.starts_with("Comment"))
+            .collect();
+        assert_eq!(
+            comments,
+            [format!("Comment={}", env!("CARGO_PKG_DESCRIPTION"))]
         );
     }
 }
