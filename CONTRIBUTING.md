@@ -12,6 +12,12 @@ the app's version and operating system filled in ([Feedback](docs/USAGE.md#feedb
 For an idea, [ROADMAP.md](docs/ROADMAP.md) lists what is already planned and why it is not built
 yet, and [DESIGN.md](docs/DESIGN.md#goals-and-non-goals-v1) what is out of scope.
 
+A pull request that comes from your issue links it. If the change also uses your code, such as a
+patch or a prototype branch, or rests on what you found, such as the cause of a bug or
+measurements from a real runtime, its commit names you as a co-author. Unless your own commits
+are in it, that line uses your GitHub no-reply address, not an email of yours. If you would rather
+not be named, say so in the issue.
+
 ## Pull requests
 
 From outside the project, only fixes are accepted.
