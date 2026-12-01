@@ -666,7 +666,11 @@ def op_cli_sessions(args):
     sessions = []
     for name, record in records.items() if isinstance(records, dict) else ():
         endpoint = record.get("endpoint") if isinstance(record, dict) else None
-        if not isinstance(endpoint, str) or endpoint not in wanted or not SESSION_RE.match(name):
+        if not isinstance(endpoint, str) or endpoint not in wanted:
+            continue
+        # The CLI takes any string as a name and keeps its history in <name>.jsonl: a name that
+        # would leave the history folder, or that no file can have, is not read.
+        if not name or "/" in name or "\0" in name:
             continue
         wanted.discard(endpoint)
         item = {"endpoint": endpoint, "name": name}

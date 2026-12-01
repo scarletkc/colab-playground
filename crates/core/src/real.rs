@@ -445,7 +445,7 @@ struct State {
     ledger: Ledger,
     plugins: PluginStore,
     usage: BTreeMap<AccountId, AccountUsage>,
-    /// Runtimes listed without a session name, looked up in the Colab CLI's own records.
+    /// Listed runtimes this app did not start, looked up in the Colab CLI's own records.
     outside: outside::Lookups,
     defaults: Defaults,
     active: Option<AccountId>,
@@ -791,19 +791,19 @@ impl Inner {
         )
     }
 
-    /// Looks up in the Colab CLI's own records the listed runtimes without a session name
-    /// (`unnamed`, every listed account's), those due for it. Runs without the state lock, as
+    /// Looks up in the Colab CLI's own records the listed runtimes this app did not start
+    /// (`outside`, every listed account's), those due for it. Runs without the state lock, as
     /// it waits for the helper, and a failure only leaves them to the next lookup: the listing
     /// stands without what it would add. A cancel is passed on.
     fn look_up_cli_sessions(
         &self,
-        unnamed: &[(AccountId, Vec<String>)],
+        outside: &[(AccountId, Vec<String>)],
         cancel: &CancelToken,
     ) -> Result<()> {
         let now = self.now();
         let due: Vec<(&AccountId, Vec<String>)> = {
             let mut st = self.st();
-            unnamed
+            outside
                 .iter()
                 .map(|(account, endpoints)| (account, st.outside.due(account, endpoints, now)))
                 .collect()
@@ -817,6 +817,8 @@ impl Inner {
             Err(e) if e.is(ErrorKind::Cancelled) => return Err(e),
             Err(_) => BTreeMap::new(),
         };
+        // Read after the lookup: a start the CLI wrote while it ran is not in the future.
+        let now = self.now();
         let mut st = self.st();
         for (account, endpoints) in &due {
             st.outside.record(account, endpoints, &found, now);
@@ -1613,19 +1615,21 @@ impl Backend for RealBackend {
             drop(st);
             accounts.push((account, list, resolved));
         }
-        let unnamed: Vec<(AccountId, Vec<String>)> = accounts
+        // Not only runtimes without a name: adopting an account copies the CLI's default state
+        // file into the account's, so a runtime the CLI started before is named but not tracked.
+        let outside: Vec<(AccountId, Vec<String>)> = accounts
             .iter()
             .map(|(account, list, resolved)| {
                 let endpoints = list
                     .iter()
                     .zip(resolved)
-                    .filter(|(_, (name, _))| name.is_none())
+                    .filter(|(_, (_, tracked))| tracked.is_none())
                     .map(|(a, _)| a.endpoint.clone())
                     .collect();
                 (account.clone(), endpoints)
             })
             .collect();
-        self.inner.look_up_cli_sessions(&unnamed, cancel)?;
+        self.inner.look_up_cli_sessions(&outside, cancel)?;
         let st = self.inner.st();
         for (account, list, resolved) in accounts {
             let email = st.accounts.get(&account).and_then(|a| a.email.clone());
@@ -1634,7 +1638,7 @@ impl Backend for RealBackend {
                 let rate = name
                     .as_ref()
                     .and_then(|n| usage.and_then(|u| u.attribution.rate_of(n)));
-                let cli_session = name
+                let cli_session = tracked
                     .is_none()
                     .then(|| st.outside.found(&account, &a.endpoint).cloned())
                     .flatten();

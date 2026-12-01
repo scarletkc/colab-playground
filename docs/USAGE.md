@@ -306,9 +306,9 @@ What the answers hold:
   `guard_error` (the last cost-guard round failed); `ended` (runtimes that ended while the app
   watched, newest first, with `reason` `user` (stopped in the window), `command_line` (by
   `ctl stop`), `guard` with its `concern`, or `vanished`). Each
-  runtime has `id` (`account`, `endpoint`, `name`: `null` for one opened in the browser or started
-  with the Colab CLI), `label` (the name the window shows it by: for one started with the Colab
-  CLI, its name there, which commands do not take), `account_email`, `on_active_account`,
+  runtime has `id` (`account`, `endpoint`, `name`: `null` for one opened in the browser or another
+  tool), `label` (the name the window shows it by: for one started with the Colab CLI, its name
+  there, which commands take too), `account_email`, `on_active_account`,
   `managed` (started by this app), `accelerator`, `hardware`, `gpu`, `vram_mib`, `high_mem`,
   `region`, `started_at` (for one started with the Colab CLI, when the CLI had it ready; `null`
   for one opened in the browser),
@@ -352,9 +352,10 @@ Changing things:
   `counted`, the runtimes that count; `allows`; both `null` while the runtimes are not listed, and
   the start is checked again as it begins).
 - **`stop <runtime>`** stops a runtime on any saved account and ends its billing. `<runtime>` is a
-  session name or an endpoint (`id.name` or `id.endpoint` in `sessions`); a runtime opened in the
-  browser or another tool has no session name, so its endpoint names it. `--account` with an email
-  or account id keeps to one account, for a name that two accounts have. The preview holds
+  session name, a name in the Colab CLI or an endpoint (`id.name`, the `label` of one started with
+  the Colab CLI, or `id.endpoint` in `sessions`); a runtime opened in the browser has no name, so
+  its endpoint names it. A name that two runtimes have is refused: `--account` with an email or
+  account id keeps to one account, and an endpoint names one runtime. The preview holds
   `runtime` (as in `sessions`) and `ends`: `billing` and `files` (everything on the runtime is
   wiped), and `port_forwards` when it has any.
 - **`extend <runtime>`** moves the auto-stop of a runtime on the active account later by what the

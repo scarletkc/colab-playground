@@ -1686,8 +1686,8 @@ impl Backend for MockBackend {
                 estimated_rate_cu_per_hour: rate.filter(|_| tracked.is_some()),
                 estimated_spend_cu: tracked.as_ref().and_then(|t| t.spend.spend()),
                 auto_stop_at: tracked.as_ref().and_then(|t| t.auto_stop_at()),
-                // As the real backend: looked up only for runtimes without a session name.
-                cli_session: r.name.is_none().then(|| r.cli_session.clone()).flatten(),
+                // As the real backend: looked up only for runtimes this app did not start.
+                cli_session: tracked.is_none().then(|| r.cli_session.clone()).flatten(),
                 tunnels: w
                     .tunnels
                     .values()

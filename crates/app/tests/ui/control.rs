@@ -31,7 +31,7 @@ use colab_playground_core::{
     CancelToken,
     backend::{Backend, BackendKind as Flavor, RuntimeRef},
     guard::USAGE_STALE_AFTER,
-    mock::{MockFailures, MockScenario},
+    mock::{MockFailures, MockRuntime, MockScenario},
     sessions::Accelerator,
 };
 use gpui::TestAppContext;
@@ -299,13 +299,40 @@ fn a_runtime_started_with_the_cli_is_shown_by_its_name_there(cx: &mut TestAppCon
         Some(&Value::Null),
         "nothing tells when Colab assigned it"
     );
-    // The label is for reading: a command finds a runtime by its own name or its endpoint.
+    // A command takes the name the window shows, as it takes a session name.
+    let preview = data(ask(&mut app, stop("finetune", None, false)));
+    assert_eq!(
+        preview["preview"]["runtime"]["id"]["endpoint"],
+        cli["id"]["endpoint"]
+    );
+}
+
+#[gpui::test]
+fn a_name_a_session_and_a_runtime_started_with_the_cli_share_names_neither(
+    cx: &mut TestAppContext,
+) {
+    let mut scenario = MockScenario::outside();
+    scenario.runtimes.push(MockRuntime {
+        account: 0,
+        name: Some("finetune".into()),
+        cli_name: None,
+        accelerator: Accelerator::A100,
+        managed: true,
+    });
+    let mut app = TestApp::with(cx, changes_allowed(CHANGES_ALLOWED, scenario));
+    on_sessions(&mut app);
     assert_eq!(
         refusal(ask(&mut app, stop("finetune", None, false))),
-        Code::NoSuchRuntime
+        Code::AmbiguousRuntime,
+        "never a guess between the two runtimes the window shows as finetune"
     );
+    let cli = listed(&mut app)
+        .into_iter()
+        .find(|runtime| runtime["label"] == "finetune" && runtime["managed"] == false)
+        .expect("the runtime started with the CLI");
     let endpoint = cli["id"]["endpoint"].as_str().expect("an endpoint");
-    assert!(ask(&mut app, stop(endpoint, None, false)).ok);
+    let preview = data(ask(&mut app, stop(endpoint, None, false)));
+    assert_eq!(preview["preview"]["runtime"]["managed"], false);
 }
 
 #[gpui::test]

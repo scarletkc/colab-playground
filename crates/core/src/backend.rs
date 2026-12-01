@@ -89,8 +89,8 @@ pub struct Runtime {
     pub managed: bool,
     /// Ledger entry (start time, policy, spend, watchdog) when managed.
     pub tracked: Option<TrackedSession>,
-    /// For a runtime with no session name of this app's, its record in the Colab CLI when a
-    /// user started it there.
+    /// For a runtime this app did not start, its record in the Colab CLI when a user started it
+    /// there.
     #[serde(default)]
     pub cli_session: Option<CliSession>,
     /// Estimated burn rate (≈).

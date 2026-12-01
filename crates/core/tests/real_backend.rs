@@ -2737,3 +2737,29 @@ fn a_failed_cli_lookup_leaves_the_listing_and_is_tried_again_a_minute_later() {
     assert_eq!(listed(&f).cli_session.unwrap().name, "finetune");
     assert_eq!(f.cli_lookups().len(), 2);
 }
+
+#[test]
+fn a_runtime_the_cli_started_before_its_account_was_adopted_runs_since_it_was_ready() {
+    let f = fixture();
+    // Adopting copies the CLI's default state file into the account's: the runtime arrives with
+    // a name, but this app did not start it. The CLI takes any string as a name.
+    f.cli_started(
+        "alice",
+        "cli-1",
+        "training run",
+        "2025-12-31T23:30:00+00:00",
+    );
+    f.adopt_alice();
+    let rt = f.b.runtimes(&nc()).unwrap();
+    let cli = rt
+        .runtimes
+        .iter()
+        .find(|r| r.id.endpoint == "cli-1")
+        .unwrap();
+    assert!(!cli.managed);
+    assert_eq!(cli.id.name.as_deref(), Some("training run"));
+    assert_eq!(
+        cli.cli_session.as_ref().and_then(|s| s.created_at),
+        Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_767_223_800))
+    );
+}

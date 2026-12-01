@@ -54,7 +54,7 @@ const COMMANDS: [&str; 14] = [
     "operation",
     "cancel",
 ];
-const RUNTIME: &str = "a runtime: its session name or endpoint, as `sessions` lists them";
+const RUNTIME: &str = "a runtime: its session name, its name in the Colab CLI or its endpoint, as `sessions` lists them";
 const ACCOUNT: &str = "an account: its email or id, as `accounts` lists them";
 const LOCAL_PORT: &str = "the port on this computer that the forward listens on";
 const OPERATION_ID: &str = "the operation's id, as the command that began it answered";
@@ -159,7 +159,8 @@ pub fn usage() -> String {
 Prints the running Colab Playground's answer as one line of JSON. It must allow control from
 the command line (Settings); the commands that take --yes need it to allow changes too, and
 without --yes they change nothing and answer with what they would do. <runtime> is a session
-name or endpoint as `sessions` lists them, <account> an email or id as `accounts` lists them.
+name, a name in the Colab CLI or an endpoint as `sessions` lists them, <account> an email or id
+as `accounts` lists them.
 A change answers with an operation <id>; a wait that runs out leaves the operation running."
     )
 }
