@@ -293,7 +293,7 @@ impl AppState {
         );
         let id = self.operations.begin(|id| Operation {
             id,
-            account: target.account.clone(),
+            account: Some(target.account.clone()),
             email,
             started_at,
             ended_at: None,

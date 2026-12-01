@@ -20,8 +20,8 @@ use colab_playground_core::{
 
 use super::{
     CancelArgs, CloseForwardArgs, Code, Command, Endpoint, ExtendArgs, ForwardArgs, OperationArgs,
-    OperationState, PROTOCOL_VERSION, Request, Response, StartArgs, StopArgs, endpoint_file,
-    kind_name, owner::ANSWER_TIMEOUT, state_dir,
+    OperationState, PROTOCOL_VERSION, RefreshArgs, Request, Response, SetAutoStopArgs, StartArgs,
+    StopArgs, SwitchAccountArgs, endpoint_file, kind_name, owner::ANSWER_TIMEOUT, state_dir,
 };
 use super::{ExecArgs, MAX_CODE_BYTES};
 use crate::backend::{BackendError, BackendKind, Build};
@@ -40,7 +40,7 @@ const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 const WAIT_POLL: Duration = Duration::from_secs(1);
 
 /// The commands `ctl` offers, in the order its usage lists them.
-const COMMANDS: [&str; 12] = [
+const COMMANDS: [&str; 15] = [
     "status",
     "accounts",
     "sessions",
@@ -50,11 +50,15 @@ const COMMANDS: [&str; 12] = [
     "extend",
     "forward",
     "close-forward",
+    "set-auto-stop",
+    "refresh",
+    "switch-account",
     "operation",
     "cancel",
     "exec",
 ];
 const RUNTIME: &str = "a runtime: its session name or endpoint, as `sessions` lists them";
+const ACCOUNT: &str = "an account: its email or id, as `accounts` lists them";
 const LOCAL_PORT: &str = "the port on this computer that the forward listens on";
 const OPERATION_ID: &str = "the operation's id, as the command that began it answered";
 const CODE: &str = "code to run: --code <code>, or --file <path> (- for standard input)";
@@ -160,6 +164,9 @@ pub fn usage() -> String {
   forward <runtime> [--port <port>] [--local-port <port>] [--health <path>]
           [--account <email>] [--yes]
   close-forward <local-port> [--yes]
+  set-auto-stop <runtime> [--account <email>] [--yes]
+  refresh [--yes]
+  switch-account <account> [--yes]
   operation <id> [--wait <seconds>]
   cancel <id> [--yes]
   exec <runtime> (--code <code> | --file <path|->) [--bash] [--account <email>]
@@ -167,8 +174,9 @@ pub fn usage() -> String {
 Prints the running Colab Playground's answer as one line of JSON. It must allow control from
 the command line (Settings); the commands that take --yes need it to allow changes too, and
 without --yes they change nothing and answer with what they would do. <runtime> is a session
-name or endpoint as `sessions` lists them. A change answers with an operation <id>; a wait
-that runs out leaves the operation running. exec runs Python, or Bash with --bash."
+name or endpoint as `sessions` lists them, <account> an email or id as `accounts` lists them.
+A change answers with an operation <id>; a wait that runs out leaves the operation running.
+exec runs Python, or Bash with --bash."
     )
 }
 
@@ -287,12 +295,14 @@ pub fn parse_args<S: AsRef<str>>(
     };
     let (takes, target): (&[&str], Option<&'static str>) = match command {
         Some("start") => (&["--yes", "--hardware", "--name"], None),
-        Some("stop" | "extend") => (&["--yes", "--account"], Some(RUNTIME)),
+        Some("stop" | "extend" | "set-auto-stop") => (&["--yes", "--account"], Some(RUNTIME)),
         Some("forward") => (
             &["--yes", "--account", "--port", "--local-port", "--health"],
             Some(RUNTIME),
         ),
         Some("close-forward") => (&["--yes"], Some(LOCAL_PORT)),
+        Some("refresh") => (&["--yes"], None),
+        Some("switch-account") => (&["--yes"], Some(ACCOUNT)),
         Some("operation") => (&["--wait"], Some(OPERATION_ID)),
         Some("cancel") => (&["--yes"], Some(OPERATION_ID)),
         Some("exec") => (
@@ -408,6 +418,16 @@ pub fn parse_args<S: AsRef<str>>(
         }),
         ("close-forward", Some(local)) => Command::CloseForward(CloseForwardArgs {
             local_port: port("close-forward", &local, PORT_RULE)?,
+            yes,
+        }),
+        ("set-auto-stop", Some(runtime)) => Command::SetAutoStop(SetAutoStopArgs {
+            runtime,
+            account: account.map(str::to_owned),
+            yes,
+        }),
+        ("refresh", _) => Command::Refresh(RefreshArgs { yes }),
+        ("switch-account", Some(wanted)) => Command::SwitchAccount(SwitchAccountArgs {
+            account: wanted,
             yes,
         }),
         ("operation", Some(id)) => Command::Operation(OperationArgs { id }),
@@ -676,7 +696,7 @@ mod tests {
         backend::{BackendError, Build},
         control::{
             CancelArgs, CloseForwardArgs, Code, Command, ExtendArgs, ForwardArgs, OperationArgs,
-            Response, StartArgs, StopArgs, listen,
+            RefreshArgs, Response, SetAutoStopArgs, StartArgs, StopArgs, SwitchAccountArgs, listen,
         },
     };
 
@@ -1004,6 +1024,65 @@ mod tests {
             "a port of this computer belongs to no account"
         );
         for command in ["extend", "forward", "close-forward"] {
+            assert!(
+                matches!(parsed(&[command, "--yes"]), Err(CtlError::MissingTarget { command: c, .. }) if c == command),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn refreshing_switching_and_setting_an_auto_stop_take_their_own_arguments() {
+        assert_eq!(
+            command(&["refresh"]),
+            Command::Refresh(RefreshArgs { yes: false }),
+            "a preview of what a refresh fetches and checks"
+        );
+        assert_eq!(
+            command(&["refresh", "--yes"]),
+            Command::Refresh(RefreshArgs { yes: true })
+        );
+        assert_eq!(
+            command(&["switch-account", "lin@example.com", "--yes"]),
+            Command::SwitchAccount(SwitchAccountArgs {
+                account: "lin@example.com".into(),
+                yes: true,
+            })
+        );
+        assert_eq!(
+            command(&["set-auto-stop", "t4-91c2", "--account=ada@example.com"]),
+            Command::SetAutoStop(SetAutoStopArgs {
+                runtime: "t4-91c2".into(),
+                account: Some("ada@example.com".into()),
+                yes: false,
+            })
+        );
+        assert_eq!(
+            parsed(&["refresh", "lin@example.com"]),
+            Err(CtlError::UnknownArgument("lin@example.com".into())),
+            "a refresh covers every saved account"
+        );
+        assert_eq!(
+            parsed(&["switch-account", "--account", "lin@example.com"]),
+            Err(CtlError::NotForCommand {
+                flag: "--account",
+                command: "switch-account"
+            }),
+            "the account to switch to is the command's own argument"
+        );
+        assert_eq!(
+            parsed(&["set-auto-stop", "t4-91c2", "--in", "600"]),
+            Err(CtlError::UnknownArgument("--in".into())),
+            "the time is the runtime limit, which only the window sets"
+        );
+        assert_eq!(
+            parsed(&["refresh", "--account", "lin@example.com"]),
+            Err(CtlError::NotForCommand {
+                flag: "--account",
+                command: "refresh"
+            })
+        );
+        for command in ["set-auto-stop", "switch-account"] {
             assert!(
                 matches!(parsed(&[command, "--yes"]), Err(CtlError::MissingTarget { command: c, .. }) if c == command),
                 "{command}"
