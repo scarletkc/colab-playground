@@ -461,6 +461,12 @@ pub fn click_at(cx: &mut VisualTestContext, at: gpui::Point<Pixels>) {
     settle(cx);
 }
 
+/// Clicks Sessions in the navigation and checks that it is now the current page.
+pub fn on_sessions(app: &mut TestApp<'_>) {
+    app.click(Route::Sessions.nav_selector());
+    assert_eq!(app.route(), Route::Sessions);
+}
+
 /// `debug_bounds` takes `&'static str`; selectors built at run time are leaked (tests only).
 fn leak(selector: &str) -> &'static str {
     Box::leak(selector.to_owned().into_boxed_str())

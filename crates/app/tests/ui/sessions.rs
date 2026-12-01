@@ -29,12 +29,7 @@ use gpui::{
     Context, IntoElement, ParentElement, Render, Styled, TestAppContext, Window, div, px, size,
 };
 
-use crate::support::{Options, TestApp, click_at, mount};
-
-fn on_sessions(app: &mut TestApp<'_>) {
-    app.click(Route::Sessions.nav_selector());
-    assert_eq!(app.route(), Route::Sessions);
-}
+use crate::support::{Options, TestApp, click_at, mount, on_sessions};
 
 fn runtime_names(app: &mut TestApp<'_>) -> Vec<String> {
     app.read(|state, _| {

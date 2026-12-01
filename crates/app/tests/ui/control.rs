@@ -38,7 +38,7 @@ use gpui::TestAppContext;
 use serde_json::Value;
 use tempfile::TempDir;
 
-use crate::support::{ConfigDir, Launch, Options, TestApp};
+use crate::support::{ConfigDir, Launch, Options, TestApp, on_sessions};
 
 pub(crate) const ALLOWED: &str = r#"{ "allow_cli_control": true }"#;
 pub(crate) const CHANGES_ALLOWED: &str =
@@ -137,11 +137,6 @@ fn listed_names(app: &mut TestApp<'_>) -> Vec<String> {
         .iter()
         .map(|runtime| runtime["label"].as_str().expect("a label").to_owned())
         .collect()
-}
-
-fn on_sessions(app: &mut TestApp<'_>) {
-    app.click(Route::Sessions.nav_selector());
-    assert_eq!(app.route(), Route::Sessions);
 }
 
 pub(crate) fn toast_text(app: &mut TestApp<'_>, key: &str, name: &str) -> gpui::SharedString {
