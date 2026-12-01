@@ -15,9 +15,10 @@ stay where they are (see [Where things are stored](#where-things-are-stored)).
   not code-signed, so SmartScreen may say "Windows protected your PC": click **More info**, then
   **Run anyway**.
 - **Linux x64:** unpack `colab-playground-x86_64-unknown-linux-gnu.tar.gz` (`tar -xzf <file>`) and
-  run `colab-playground` in the folder it creates. It needs glibc 2.35 or newer (for example
-  Ubuntu 22.04 or Debian 12 and later) and libraries a desktop installation already has: libxcb,
-  libxkbcommon and libxkbcommon-x11.
+  run `colab-playground` in the folder it creates, or
+  [add it to the applications menu](#add-it-to-the-applications-menu-on-linux). It needs glibc
+  2.35 or newer (for example Ubuntu 22.04 or Debian 12 and later) and libraries a desktop
+  installation already has: libxcb, libxkbcommon and libxkbcommon-x11.
 - **macOS 11 or later on Apple silicon:** unzip `colab-playground-aarch64-apple-darwin.zip` and
   move `Colab Playground.app` to Applications (opened where it was unzipped, it cannot update
   itself). It is not notarised by Apple, so macOS refuses the first launch: try to open it once,
@@ -31,6 +32,30 @@ stay where they are (see [Where things are stored](#where-things-are-stored)).
 
 A download is a release build without demo data: it always uses the real Colab CLI (see
 [Build and run](#build-and-run)), so the real-mode requirements below apply.
+
+### Add it to the applications menu on Linux
+
+The folder's `share` holds a launcher entry and the icon in several sizes, laid out as in
+`~/.local/share`. Copied there, they put Colab Playground in the applications menu, and give its
+window the app's icon in the dock, taskbar and window switcher instead of a generic one. Put the
+folder where it is going to stay, then run, in the folder:
+
+```sh
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
+mkdir -p "$data" && cp -R share/. "$data/"
+sed -i "s|^Exec=.*|Exec=\"$PWD/colab-playground\"|" "$data/applications/colab-playground.desktop"
+```
+
+- The entry starts the program by its full path. Updates keep it working, because they put the
+  new version at the same path. After moving the folder, run the commands again in its new place.
+- If the folder's path contains `"`, `` ` ``, `$`, `\`, `%`, `&` or `|`, move the folder first:
+  the commands do not escape these characters.
+- A folder downloaded before the launcher entry was added has no `share`, even once it has
+  updated itself: an update replaces the program and the documents beside it, and adds nothing.
+  Take `share` from the latest release's archive, in the folder:
+  `tar -xzf <file> --strip-components=1 colab-playground-x86_64-unknown-linux-gnu/share`.
+- To remove the entry and the icons, with `data` set as above:
+  `rm "$data/applications/colab-playground.desktop" "$data"/icons/hicolor/*/apps/colab-playground.png`.
 
 ## Updates
 
@@ -128,7 +153,10 @@ cargo run -p colab-playground -- --mock-scenario signed-out --mock-fail cli-miss
 
 - `--mock-scenario demo` (default): two accounts; on the active one an A100 session, a T4 session
   and a runtime "opened in the browser"; one runtime on the second account.
-  `single`: one account, nothing running. `signed-out`: first run, no account.
+  `single`: one account, nothing running. `left-running`: one account and a deployment the app
+  started before it was last closed, which it picks up again. `outside`: one account with a
+  runtime started with the Colab CLI and one opened in the browser. `signed-out`: first run, no
+  account.
 - `--mock-fail a,b,…` injects failures: `cli-missing`, `install-fails`, `install-off-path` (the
   install succeeds but `colab` is still not found, as when it lands in a folder outside `PATH`;
   add `cli-missing`), `keyring`, `usage-fails`,
@@ -268,7 +296,7 @@ app and does nothing on its own: it never starts the app, signs in or runs `cola
 | `not_managed` | `set-auto-stop` named a runtime this app did not start (opened in the browser or another tool), which has no watchdog of the app's to put an auto-stop on. |
 | `auto_stop_changing` | That runtime's auto-stop is being extended, set or cancelled already. |
 | `extension_not_due` | `extend` named a runtime with more time left before its auto-stop than one extension adds; ask again once that much or less is left. Right after an extension it can come as a failed operation instead. |
-| `unnamed_runtime` | `forward` or `exec` named a runtime opened in the browser, which has no session name to reach it by. |
+| `unnamed_runtime` | `forward` or `exec` named a runtime without a session name to reach it by, such as one opened in the browser. |
 | `port_in_use` | Another forward of the app listens on that port of this computer. |
 | `already_forwarding` | That port of that runtime is being forwarded already. |
 | `no_such_forward`, `ambiguous_forward` | `close-forward` named a port that no forward listens on, or one that more than one forward is listed on (close those in the window). |
@@ -308,9 +336,13 @@ What the answers hold:
   `guard_error` (the last cost-guard round failed); `ended` (runtimes that ended while the app
   watched, newest first, with `reason` `user` (stopped in the window), `command_line` (by
   `ctl stop`), `guard` with its `concern`, or `vanished`). Each
-  runtime has `id` (`account`, `endpoint`, `name`: `null` for one opened in the browser), `label`,
-  `account_email`, `on_active_account`, `managed` (started by this app), `accelerator`,
-  `hardware`, `gpu`, `vram_mib`, `high_mem`, `region`, `started_at`,
+  runtime has `id` (`account`, `endpoint`, `name`: its session name, `null` when it has none, as
+  for one opened in the browser; one the Colab CLI started before its account was added keeps the
+  CLI's name as its session name), `label` (the name the window shows it by: for one started with
+  the Colab CLI, its name there, which commands take too), `account_email`, `on_active_account`,
+  `managed` (started by this app), `accelerator`, `hardware`, `gpu`, `vram_mib`, `high_mem`,
+  `region`, `started_at` (for one started with the Colab CLI, when the CLI had it ready; `null`
+  for one opened in the browser),
   `estimated_rate_cu_per_hour`, `estimated_spend_cu` (estimates, `≈` in the window),
   `auto_stop_at` (the earliest stop the app or the runtime will make),
   `auto_stop_on_runtime_at` (when the runtime stops itself, also with the app closed; `null`
@@ -351,11 +383,13 @@ Changing things:
   `counted`, the runtimes that count; `allows`; both `null` while the runtimes are not listed, and
   the start is checked again as it begins).
 - **`stop <runtime>`** stops a runtime on any saved account and ends its billing. `<runtime>` is a
-  session name or an endpoint (`id.name` or `id.endpoint` in `sessions`); a runtime opened in the
-  browser has no name, so its endpoint names it. `--account` with an email or account id keeps to
-  one account, for a name that two accounts have. The preview holds `runtime` (as in `sessions`)
-  and `ends`: `billing` and `files` (everything on the runtime is wiped), and `port_forwards` when
-  it has any.
+  session name, a name in the Colab CLI or an endpoint (`id.name`, the `label` of one started with
+  the Colab CLI, or `id.endpoint` in `sessions`); a runtime opened in the browser has no name, so
+  its endpoint names it. A name that starts with `-` goes after `--`, as in `ctl stop -- -train`.
+  A name that two runtimes have is refused: `--account` with an email or account id keeps to one
+  account, and an endpoint names one runtime. The preview holds
+  `runtime` (as in `sessions`) and `ends`: `billing` and `files` (everything on the runtime is
+  wiped), and `port_forwards` when it has any.
 - **`extend <runtime>`** moves the auto-stop of a runtime on the active account later by what the
   window's "Extend by …" adds: the runtime limit in Settings → Defaults, or two hours without one.
   No option chooses another amount, and the other limits (spending cap, balance floor, idle stop)
@@ -373,11 +407,11 @@ Changing things:
   the window's "Forward a port" does. `--port` is the port on the runtime (8000 when left out, as
   in the dialog; never 8080, which Colab keeps), `--local-port` the port on this computer (the
   same number when left out), and `--health` a path the app checks through the forward. A runtime
-  opened in the browser has no session name and cannot be forwarded. The preview holds `runtime`
-  and `forward` (`session`, `remote_port`, `local_port`, `health_path`, `url`). The operation ends
-  once the forward is up (`succeeded`), when it fails first (`failed`, with the forward's error,
-  such as `ssh_busy` or `port_in_use`), or when it is closed or its runtime stops before that
-  (`cancelled`). After that, `sessions` shows how the forward is doing.
+  without a session name, such as one opened in the browser, cannot be forwarded. The preview
+  holds `runtime` and `forward` (`session`, `remote_port`, `local_port`, `health_path`, `url`).
+  The operation ends once the forward is up (`succeeded`), when it fails first (`failed`, with the
+  forward's error, such as `ssh_busy` or `port_in_use`), or when it is closed or its runtime stops
+  before that (`cancelled`). After that, `sessions` shows how the forward is doing.
 - **`close-forward <local-port>`** closes the forward that listens on that port of this computer,
   or clears one there that failed, as its close button in the window does. Its runtime keeps running and
   billing: the preview holds `forward` (as in `sessions`, with its `url`) and `stops_billing`,
@@ -396,30 +430,30 @@ Changing things:
   `auto_stop_on_runtime_at`, as an extension's does (`null`: the watchdog could not be started,
   so the stop holds only while the app runs).
 - **`exec <runtime>`** runs code on a runtime of the active account: Python, or a Bash script with
-  `--bash`, given as `--code <code>` or in the file that `--file` names (`-` reads standard
-  input), at most 256 KiB. `<runtime>` and `--account` name it as for `stop`; a runtime opened in
-  the browser has no session name and cannot run code this way. The code runs as a program of its
-  own on the runtime, not in the notebook's kernel, so it can run for hours: as root, in
+  `--bash`, given as `--code <code>` or in the file that `--file` names (`-` reads standard input),
+  at most 256 KiB. `<runtime>` and `--account` name it as for `stop`; a runtime without a session
+  name, such as one opened in the browser, cannot run code this way. The code runs as a program of
+  its own on the runtime, not in the notebook's kernel, so it can run for hours: as root, in
   `/content`, with its standard output and standard error together in one file on the runtime. It
-  keeps running until it ends, is cancelled or its runtime stops, also when `ctl` is stopped or
-  the app quits. Code that runs can change anything on its runtime, even end what stops the
-  runtime on time with the app closed; the stops that the app makes itself while it runs still
-  hold. The idle stop does not count code that runs as activity, only a busy GPU: a runtime whose
-  code leaves the GPU unused for longer than the idle stop is stopped with the code. The code,
-  and the output the app reads, also go into the Colab CLI's local history of the runtime, as
-  with any `colab exec`. The preview holds `runtime` (as in `sessions`), `language`
-  (`python` or `bash`), `code_bytes` and `working_dir`. The operation has `runtime` (`id`, `label`),
-  `language`, `code_bytes`, `output_file` (the file on the runtime with all of the output; `null`
-  until the code runs), `output` (the end of the output read so far, at most 64 KiB),
-  `output_skipped_bytes` (how much output comes before that) and `exit_code` (`null` while the
-  code runs, and when something ended it). The app reads the output every 5 seconds and follows
-  at most 4 runs at once. The operation ends `succeeded` when the code exits with 0, and `failed`
-  with the error `code_failed` (with `exit_code` in its `params`) when it exits with another code
-  or something on the runtime ends it. It also ends `failed` with the error that stopped the app
-  from following it: `session_gone` when the runtime stopped, `account_not_active` after a switch
-  to another account, in the window or with `switch-account`, or Colab's error after several asks
-  in a row failed. The code may then still run, and `output_file` keeps what it writes. `ctl`
-  itself exits 0 whatever the code exits with.
+  keeps running until it ends, is cancelled or its runtime stops, also when `ctl` is stopped or the
+  app quits. Code that runs can change anything on its runtime, even end what stops the runtime on
+  time with the app closed; the stops that the app makes itself while it runs still hold. The idle
+  stop does not count code that runs as activity, only a busy GPU: a runtime whose code leaves the
+  GPU unused for longer than the idle stop is stopped with the code. The code, and the output the
+  app reads, also go into the Colab CLI's local history of the runtime, as with any `colab exec`.
+  The preview holds `runtime` (as in `sessions`), `language` (`python` or `bash`), `code_bytes` and
+  `working_dir`. The operation has `runtime` (`id`, `label`), `language`, `code_bytes`,
+  `output_file` (the file on the runtime with all of the output; `null` until the code runs),
+  `output` (the end of the output read so far, at most 64 KiB), `output_skipped_bytes` (how much
+  output comes before that) and `exit_code` (`null` while the code runs, and when something ended
+  it). The app reads the output every 5 seconds and follows at most 4 runs at once. The operation
+  ends `succeeded` when the code exits with 0, and `failed` with the error `code_failed` (with
+  `exit_code` in its `params`) when it exits with another code or something on the runtime ends it.
+  It also ends `failed` with the error that stopped the app from following it: `session_gone` when
+  the runtime stopped, `account_not_active` after a switch to another account, in the window or
+  with `switch-account`, or Colab's error after several asks in a row failed. The code may then
+  still run, and `output_file` keeps what it writes. `ctl` itself exits 0 whatever the code exits
+  with.
 - **`refresh`** fetches the usage of every saved account and lists their runtimes again, as the
   window's refresh does. While the app manages runtimes, the cost-guard round that comes with it
   stops any of them that crossed one of its limits, as the rounds the app runs on its own do;

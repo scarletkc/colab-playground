@@ -239,13 +239,14 @@ impl AppState {
     ) -> Result<serde_json::Value, Refusal> {
         let runtime = self.runtime_on_active_account(&args.runtime, args.account.as_deref())?;
         let label = runtime_label(runtime);
-        // The CLI reaches a runtime by its session name.
+        // The CLI reaches a runtime by its session name. The label can be a name from the Colab
+        // CLI, which this app cannot reach it by.
         if runtime.id.name.is_none() {
             return Err(Refusal::new(
                 Code::UnnamedRuntime,
                 format!(
-                    "{label} was opened in the browser or another tool and has no session name, \
-                     which running code on it needs"
+                    "{label} has no session name this app can reach it by, which running code on \
+                     it needs"
                 ),
             ));
         }
