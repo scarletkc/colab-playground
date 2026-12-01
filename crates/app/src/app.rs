@@ -110,10 +110,11 @@ pub fn show_main_window(cx: &mut App) {
     };
     if let Some(place) = state.update(cx, |state, _| state.take_hidden_window()) {
         log::info!("app: opening the window again");
-        if let Err(error) = open_main_window(state, Some(place), cx) {
-            // Nothing left to show the app in: quitting beats running out of reach.
+        if let Err(error) = open_main_window(state.clone(), Some(place), cx) {
+            // The user asked to see the window, not to quit: the app keeps running behind its
+            // icon, whose Open tries again.
             log::error!("app: {error:#}");
-            cx.quit();
+            state.update(cx, |state, cx| state.window_stayed_in_tray(place, cx));
             return;
         }
     } else {

@@ -98,6 +98,12 @@ impl AppState {
         cx.notify();
     }
 
+    /// The window failed to open again from `place`, so it stays closed into the tray.
+    pub fn window_stayed_in_tray(&mut self, place: WindowPlace, cx: &mut Context<Self>) {
+        self.window.hidden = Some(place);
+        cx.notify();
+    }
+
     /// Whether the window is closed into the tray.
     pub fn window_hidden(&self) -> bool {
         self.window.hidden.is_some()
