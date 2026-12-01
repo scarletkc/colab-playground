@@ -70,6 +70,8 @@ of a runtime started with the Colab CLI, or id.endpoint in list_runtimes). A run
 browser has no name: name it by its endpoint";
 const ACCOUNT: &str =
     "The email or id of the runtime's account, for a name that more than one account has";
+const ACCOUNT_LEFT_OUT: &str = "the runtime is looked for on every saved account, and a name that \
+more than one runtime has is refused";
 const OPERATION_ID: &str = "The operation's id, as the tool that began it answered";
 const YES: &str = "true to do it, false to change nothing and answer with a preview";
 
@@ -878,7 +880,7 @@ const fn optional(
 
 const YES_PARAM: Param = optional("yes", Kind::Yes, YES, None);
 const RUNTIME_PARAM: Param = required("runtime", Kind::Text, RUNTIME);
-const ACCOUNT_PARAM: Param = optional("account", Kind::Text, ACCOUNT, None);
+const ACCOUNT_PARAM: Param = optional("account", Kind::Text, ACCOUNT, Some(ACCOUNT_LEFT_OUT));
 const ID_PARAM: Param = required("id", Kind::Text, OPERATION_ID);
 
 /// The tools, one for each command `ctl` offers, in the order its usage lists them.
@@ -1021,7 +1023,7 @@ up or has failed, or as cancelled when the forward is closed before that.",
                 "health",
                 Kind::HealthPath,
                 "The path the app checks through the forward",
-                None,
+                Some("no path is checked"),
             ),
             ACCOUNT_PARAM,
             YES_PARAM,
@@ -2104,6 +2106,18 @@ mod tests {
         );
         let yes = described(&argument("stop_runtime", "yes"));
         assert!(yes.ends_with("Left out: false."), "{yes}");
+
+        for tool in &TOOLS {
+            for param in tool.params.iter().filter(|param| !param.required) {
+                let text = param.description();
+                assert!(
+                    text.contains(" Left out: "),
+                    "{}.{}: {text}",
+                    tool.name,
+                    param.name
+                );
+            }
+        }
     }
 
     #[test]
