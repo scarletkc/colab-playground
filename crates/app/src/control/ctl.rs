@@ -2,7 +2,7 @@
 //! builds a backend, starts a process or opens a window, so it cannot become an owner.
 
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fmt, fs,
     io::{self, BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpStream},
@@ -107,6 +107,8 @@ pub enum CtlError {
         source: String,
         reason: String,
     },
+    /// An argument that is not valid Unicode, as the operating system gave it.
+    NotText(String),
 }
 
 impl fmt::Display for CtlError {
@@ -130,6 +132,11 @@ impl fmt::Display for CtlError {
             CtlError::Backend(error) => error.fmt(f),
             CtlError::BothGiven(first, second) => write!(f, "give {first} or {second}, not both"),
             CtlError::UnusableCode { source, reason } => write!(f, "{source}: {reason}"),
+            CtlError::NotText(arg) => write!(
+                f,
+                "argument {arg:?} is not valid Unicode; a file at a path that is not can come on \
+                 standard input, with --file -"
+            ),
         }
     }
 }
@@ -520,14 +527,15 @@ const FAILED: i32 = 1;
 /// Exit code of a command line that was not checked out, as for the app itself.
 const MISUSED: i32 = 2;
 
-/// Runs `ctl` with `args` (after `ctl`). `backend_env` and `config_override` are the values of
-/// `COLAB_PLAYGROUND_BACKEND` and `COLAB_PLAYGROUND_CONFIG_DIR`.
-pub fn run<S: AsRef<str>>(
+/// Runs `ctl` with `args` (after `ctl`), as the operating system gave them. `backend_env` and
+/// `config_override` are the values of `COLAB_PLAYGROUND_BACKEND` and
+/// `COLAB_PLAYGROUND_CONFIG_DIR`.
+pub fn run<S: AsRef<OsStr>>(
     args: &[S],
     backend_env: Option<&str>,
     config_override: Option<OsString>,
 ) -> Outcome {
-    let parsed = match parse_args(args, backend_env, Build::CURRENT) {
+    let parsed = match text(args).and_then(|args| parse_args(&args, backend_env, Build::CURRENT)) {
         Ok(Some(parsed)) => parsed,
         Ok(None) => {
             return Outcome {
@@ -566,6 +574,17 @@ pub fn run<S: AsRef<str>>(
         stderr: None,
         code: if ok { 0 } else { FAILED },
     }
+}
+
+/// `args` as text, which every argument `ctl` takes is.
+fn text<S: AsRef<OsStr>>(args: &[S]) -> Result<Vec<&str>, CtlError> {
+    args.iter()
+        .map(|arg| {
+            let arg = arg.as_ref();
+            arg.to_str()
+                .ok_or_else(|| CtlError::NotText(arg.to_string_lossy().into_owned()))
+        })
+        .collect()
 }
 
 fn line(value: &serde_json::Value) -> String {
@@ -1219,6 +1238,30 @@ mod tests {
         let help = run(&["--help"], None, None);
         assert_eq!(help.code, 0);
         assert!(help.stdout.starts_with("usage: colab-playground ctl"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_argument_that_is_not_text_is_a_bad_command_line_too() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let (exec, runtime) = (OsStr::new("exec"), OsStr::new("t4-91c2"));
+        for args in [
+            vec![
+                exec,
+                runtime,
+                OsStr::new("--file"),
+                OsStr::from_bytes(b"/tmp/\xffjob.py"),
+            ],
+            vec![exec, runtime, OsStr::from_bytes(b"--file=/tmp/\xffjob.py")],
+        ] {
+            let outcome = run(&args, None, None);
+            assert_eq!(outcome.code, 2, "never a panic");
+            let json: serde_json::Value = serde_json::from_str(&outcome.stdout).expect("JSON");
+            assert_eq!(json["error"]["code"], "invalid_arguments");
+            let message = json["error"]["message"].as_str().expect("why");
+            assert!(message.contains("--file -"), "{message}");
+        }
     }
 
     // On demo data, which only a build with it can ask for: never the real backend's folder.

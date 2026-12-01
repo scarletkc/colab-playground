@@ -3012,6 +3012,57 @@ fn a_poll_reads_a_short_part_and_skips_what_it_cannot_catch_up_with() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_poll_keeps_whole_characters_in_a_line_longer_than_it_reads() {
+    use colab_playground_core::backend::CodeLanguage;
+    use colab_playground_core::vm::CODE_BACKLOG;
+    let f = fixture();
+    f.adopt_alice();
+    f.provision("box", Accelerator::None);
+    let target = listed_ref(&f, "box");
+    // Read once the code has ended, which reads differently from code that still runs.
+    let run_ended = |code: &str| {
+        let run =
+            f.b.start_code(&target, CodeLanguage::Python, code, &nc())
+                .unwrap();
+        let exit = f
+            .state
+            .join("vm")
+            .join(&target.endpoint)
+            .join("code")
+            .join(&run.id)
+            .join("exit");
+        let end = Instant::now() + Duration::from_secs(30);
+        while !exit.exists() {
+            assert!(Instant::now() < end, "it never ended");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        run_to_end(&f, &run)
+    };
+
+    // One line of two-byte characters after one byte: a read of an even length ends inside one.
+    let (output, last) = run_ended("import sys\nsys.stdout.write('a' + 'é' * 20000)\n");
+    assert_eq!(last.exit_code, Some(0));
+    assert!(
+        output == format!("a{}", "é".repeat(20000)),
+        "read in parts, whole: {} bytes, {} replaced",
+        output.len(),
+        output.matches('\u{fffd}').count()
+    );
+
+    // More of three-byte characters than a poll keeps up with: where the part it skips ends,
+    // and where each read ends, is inside one.
+    let (output, last) = run_ended("import sys\nsys.stdout.write('€' * 30000)\n");
+    assert_eq!(last.size, 90_000);
+    assert!(!output.is_empty() && output.len() as u64 <= CODE_BACKLOG);
+    assert!(
+        output.chars().all(|c| c == '€'),
+        "{:?}",
+        output.chars().take(4).collect::<String>()
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn stopping_code_ends_what_it_started_too() {
     use colab_playground_core::backend::CodeLanguage;
     let f = fixture();

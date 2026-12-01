@@ -120,7 +120,9 @@ Properties the code must keep. A change that breaks one is wrong even if every t
 - **Plugins never execute anything on the user's machine.** A plugin is a manifest plus a script
   that runs on the runtime.
 - **User-controlled values reach scripts as environment variables or arguments**, never
-  interpolated into script text.
+  interpolated into script text. A script itself, a plugin's or code that `exec` runs, goes to
+  the runtime as base64, is written to a file there and runs from it, never as part of the
+  snippet that carries it.
 - **The user's `~/.ssh/config` is never edited.**
 - **Auto-stop is set on the runtime itself whenever it can be**, because a timer in the app dies
   with the app. When a stop only holds while the app is open, the app says so.

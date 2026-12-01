@@ -15,7 +15,8 @@ use colab_playground::{
 };
 use colab_playground_core::{
     backend::{BackendKind as Flavor, CodeLanguage},
-    mock::{MOCK_CODE_RUN, MockFailures, MockScenario},
+    mock::{MOCK_CODE_RUN, MockFailures, MockRuntime, MockScenario},
+    sessions::Accelerator,
 };
 use gpui::TestAppContext;
 use serde_json::Value;
@@ -330,6 +331,40 @@ fn code_is_refused_where_it_cannot_run(cx: &mut TestAppContext) {
     app.settle();
     assert_eq!(now(&mut app, &running[0])["state"], "cancelled");
     assert!(ask(&mut app, python("t4-91c2", "print(1)", true)).ok);
+}
+
+#[gpui::test]
+fn code_is_refused_on_a_runtime_the_app_cannot_reach_by_name(cx: &mut TestAppContext) {
+    // One a user started with the Colab CLI goes by its name there, which only the CLI's own
+    // state knows; one the CLI started before its account was added keeps a session name this
+    // app would not have given, which it does not pass to the CLI.
+    let mut scenario = MockScenario::outside();
+    scenario.runtimes.push(MockRuntime {
+        account: 0,
+        name: Some("training run".into()),
+        cli_name: None,
+        accelerator: Accelerator::A100,
+        managed: false,
+        run: None,
+    });
+    let mut app = TestApp::with(
+        cx,
+        Options {
+            config: ConfigDir::TempWith(CHANGES_ALLOWED.into()),
+            ..Options::scenario(scenario)
+        },
+    );
+    for runtime in ["finetune", "training run"] {
+        for yes in [false, true] {
+            assert_eq!(
+                refusal(ask(&mut app, python(runtime, "print(1)", yes))),
+                Code::UnnamedRuntime,
+                "{runtime}, yes: {yes}"
+            );
+        }
+    }
+    app.settle();
+    assert_eq!(activity(&mut app), serde_json::json!([]), "nothing started");
 }
 
 #[gpui::test]

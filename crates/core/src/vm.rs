@@ -367,8 +367,8 @@ print("__CPG_RESULT__ " + json.dumps({{"dir": _d, "pid": _p.pid}}))
 }
 
 /// Code that tells whether the code still runs, its exit code once it has exited, and its
-/// output from byte offset `CPG_LOG_OFFSET`. While it runs, the output stops short of a
-/// character that is not whole yet.
+/// output from byte offset `CPG_LOG_OFFSET`. The output stops short of a character that is not
+/// whole yet, unless the file ends there once the code has ended.
 pub fn code_poll_snippet() -> String {
     format!(
         r#"import json, os
@@ -397,16 +397,20 @@ try:
         _chunk = _fh.read({CODE_CHUNK})
         _size = max(_size, os.fstat(_fh.fileno()).st_size)
         _new = _off + _skip + len(_chunk)
-        # Whole lines only where the chunk is cut out of the middle of the output.
+        # Whole lines only where the chunk is cut out of the middle of the output, and whole
+        # characters where a line is longer than the chunk.
         if _skip:
             _head = _chunk.find(b"\n") + 1
+            if not _head:
+                while _head < min(3, len(_chunk)) and _chunk[_head] & 0xC0 == 0x80:
+                    _head += 1
             _skip += _head
             _chunk = _chunk[_head:]
         _tail = _chunk.rfind(b"\n") + 1
         if _new < _size and _tail:
             _new -= len(_chunk) - _tail
             _chunk = _chunk[:_tail]
-        elif _running:
+        elif _new < _size or _running:
             _cut = len(_chunk)
             for _i in range(1, min(4, len(_chunk)) + 1):
                 _b = _chunk[-_i]
@@ -429,7 +433,8 @@ pub const CODE_STOP_GRACE_SECS: u32 = 5;
 
 /// Code that ends the code, if it still runs, and what it started in its process group:
 /// `SIGTERM`, then `SIGKILL` for what is left after [`CODE_STOP_GRACE_SECS`]. A process that
-/// left the group (a daemon) is not reached.
+/// left the group (a daemon) is not reached. The wait holds the kernel, and so every other
+/// snippet on that runtime, for at most that long.
 pub fn code_stop_snippet() -> String {
     format!(
         r#"import json, os, signal, time

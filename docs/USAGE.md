@@ -296,7 +296,7 @@ app and does nothing on its own: it never starts the app, signs in or runs `cola
 | `not_managed` | `set-auto-stop` named a runtime this app did not start (opened in the browser or another tool), which has no watchdog of the app's to put an auto-stop on. |
 | `auto_stop_changing` | That runtime's auto-stop is being extended, set or cancelled already. |
 | `extension_not_due` | `extend` named a runtime with more time left before its auto-stop than one extension adds; ask again once that much or less is left. Right after an extension it can come as a failed operation instead. |
-| `unnamed_runtime` | `forward` or `exec` named a runtime without a session name to reach it by, such as one opened in the browser. |
+| `unnamed_runtime` | `forward` or `exec` named a runtime without a session name to reach it by, such as one opened in the browser. For `exec`, also one whose session name the app does not pass to the Colab CLI because the app would not have given it, such as one with a space that the CLI took before its account was added. |
 | `port_in_use` | Another forward of the app listens on that port of this computer. |
 | `already_forwarding` | That port of that runtime is being forwarded already. |
 | `no_such_forward`, `ambiguous_forward` | `close-forward` named a port that no forward listens on, or one that more than one forward is listed on (close those in the window). |
@@ -432,28 +432,28 @@ Changing things:
 - **`exec <runtime>`** runs code on a runtime of the active account: Python, or a Bash script with
   `--bash`, given as `--code <code>` or in the file that `--file` names (`-` reads standard input),
   at most 256 KiB. `<runtime>` and `--account` name it as for `stop`; a runtime without a session
-  name, such as one opened in the browser, cannot run code this way. The code runs as a program of
-  its own on the runtime, not in the notebook's kernel, so it can run for hours: as root, in
-  `/content`, with its standard output and standard error together in one file on the runtime. It
-  keeps running until it ends, is cancelled or its runtime stops, also when `ctl` is stopped or the
-  app quits. Code that runs can change anything on its runtime, even end what stops the runtime on
-  time with the app closed; the stops that the app makes itself while it runs still hold. The idle
-  stop does not count code that runs as activity, only a busy GPU: a runtime whose code leaves the
-  GPU unused for longer than the idle stop is stopped with the code. The code, and the output the
-  app reads, also go into the Colab CLI's local history of the runtime, as with any `colab exec`.
-  The preview holds `runtime` (as in `sessions`), `language` (`python` or `bash`), `code_bytes` and
-  `working_dir`. The operation has `runtime` (`id`, `label`), `language`, `code_bytes`,
-  `output_file` (the file on the runtime with all of the output; `null` until the code runs),
-  `output` (the end of the output read so far, at most 64 KiB), `output_skipped_bytes` (how much
-  output comes before that) and `exit_code` (`null` while the code runs, and when something ended
-  it). The app reads the output every 5 seconds and follows at most 4 runs at once. The operation
-  ends `succeeded` when the code exits with 0, and `failed` with the error `code_failed` (with
-  `exit_code` in its `params`) when it exits with another code or something on the runtime ends it.
-  It also ends `failed` with the error that stopped the app from following it: `session_gone` when
-  the runtime stopped, `account_not_active` after a switch to another account, in the window or
-  with `switch-account`, or Colab's error after several asks in a row failed. The code may then
-  still run, and `output_file` keeps what it writes. `ctl` itself exits 0 whatever the code exits
-  with.
+  name the app can reach it by, such as one opened in the browser, cannot run code this way
+  (`unnamed_runtime`). The code runs as a program of its own on the runtime, not in the notebook's
+  kernel, so it can run for hours: as root, in `/content`, with its standard output and standard
+  error together in one file on the runtime. It keeps running until it ends, is cancelled or its
+  runtime stops, also when `ctl` is stopped or the app quits. Code that runs can change anything on
+  its runtime, even end what stops the runtime on time with the app closed; the stops that the app
+  makes itself while it runs still hold. The idle stop does not count code that runs as activity,
+  only a busy GPU: a runtime whose code leaves the GPU unused for longer than the idle stop is
+  stopped with the code. The code, and the output the app reads, also go into the Colab CLI's local
+  history of the runtime, as with any `colab exec`. The preview holds `runtime` (as in `sessions`),
+  `language` (`python` or `bash`), `code_bytes` and `working_dir`. The operation has `runtime`
+  (`id`, `label`), `language`, `code_bytes`, `output_file` (the file on the runtime with all of the
+  output; `null` until the code runs), `output` (the end of the output read so far, at most 64
+  KiB), `output_skipped_bytes` (how much output comes before that) and `exit_code` (`null` while
+  the code runs, and when something ended it). The app reads the output every 5 seconds and follows
+  at most 4 runs at once. The operation ends `succeeded` when the code exits with 0, and `failed`
+  with the error `code_failed` (with `exit_code` in its `params`) when it exits with another code
+  or something on the runtime ends it. It also ends `failed` with the error that stopped the app
+  from following it: `session_gone` when the runtime stopped, `account_not_active` after a switch
+  to another account, in the window or with `switch-account`, or Colab's error after several asks
+  in a row failed. The code may then still run, and `output_file` keeps what it writes. `ctl`
+  itself exits 0 whatever the code exits with.
 - **`refresh`** fetches the usage of every saved account and lists their runtimes again, as the
   window's refresh does. While the app manages runtimes, the cost-guard round that comes with it
   stops any of them that crossed one of its limits, as the rounds the app runs on its own do;
@@ -503,8 +503,9 @@ Changing things:
   as `failed` with the error `orphan_suspected` instead, and that runtime may still bill:
   `sessions` lists it, unless its account is among `unlisted_accounts`, and `stop` ends it. Cancel
   in the window ends the operation the same way. For code that runs, `cancel <id> --yes` stops
-  the code and everything it started (asked to end, then killed after 5 seconds), and the
-  operation ends as `cancelled` with what the code wrote last in `output`.
+  the code and what it started in its process group (asked to end, then killed after 5 seconds;
+  a program that left the group, as a daemon does, keeps running), and the operation ends as
+  `cancelled` with what the code wrote last in `output`.
   Only a start or code that runs can be cancelled (`not_cancellable` for the others: a forward
   that is still coming up ends when `close-forward` closes it), and not once it has ended
   (`operation_ended`). Nothing else cancels: a `ctl` that is stopped or killed while it waits

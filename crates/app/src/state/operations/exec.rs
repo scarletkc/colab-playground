@@ -5,13 +5,15 @@
 //! short backend call of its own, so no thread of the app waits on the code however long it
 //! runs. Nor does the code wait on the app: it keeps running when the app quits, with its whole
 //! output in its folder on the runtime. The operation keeps the end of the output and the exit
-//! code; one that is not 0 fails it. Cancelling it stops the code and what the code started.
+//! code; one that is not 0 fails it. Cancelling it stops the code and what the code started in
+//! its process group.
 
 use std::time::Duration;
 
 use colab_playground_core::{
     Error, ErrorKind,
     backend::{CodeLanguage, CodePoll, CodeRun, RuntimeRef},
+    sessions::validate_session_name,
     vm::{CODE_OUTPUT, CODE_WORKDIR},
 };
 use gpui::Context;
@@ -163,8 +165,13 @@ impl Exec {
         }
     }
 
-    /// Adds what a poll read to the end of the output that is kept.
+    /// Adds what a poll read to the end of the output that is kept. Output read after a part
+    /// the poll left out does not follow what was kept before it, so it takes its place.
     fn keep(&mut self, poll: &CodePoll) {
+        if poll.skipped > 0 {
+            self.skipped = self.offset;
+            self.output.clear();
+        }
         self.offset = poll.offset;
         self.skipped += poll.skipped;
         self.output.push_str(&poll.output);
@@ -239,9 +246,16 @@ impl AppState {
     ) -> Result<serde_json::Value, Refusal> {
         let runtime = self.runtime_on_active_account(&args.runtime, args.account.as_deref())?;
         let label = runtime_label(runtime);
-        // The CLI reaches a runtime by its session name. The label can be a name from the Colab
-        // CLI, which this app cannot reach it by.
-        if runtime.id.name.is_none() {
+        // The CLI reaches a runtime by its session name, and this app passes it only a name it
+        // could have given itself. The label can be a name from the Colab CLI, which this app
+        // cannot reach it by, and a session name the CLI took before its account was added can
+        // hold what this app does not pass on, such as a space.
+        let reachable = runtime
+            .id
+            .name
+            .as_deref()
+            .is_some_and(|name| validate_session_name(name).is_ok());
+        if !reachable {
             return Err(Refusal::new(
                 Code::UnnamedRuntime,
                 format!(
@@ -314,7 +328,8 @@ impl AppState {
         self.operation_reply(&id)
     }
 
-    /// `cancel` of an operation that runs code: stops the code, and what it started.
+    /// `cancel` of an operation that runs code: stops the code, and what it started in its
+    /// process group.
     pub(super) fn control_cancel_exec(
         &mut self,
         args: CancelArgs,
@@ -555,6 +570,21 @@ mod tests {
             10 + (long.len() - code.output.len()) as u64,
             "what is left out is counted"
         );
+    }
+
+    #[test]
+    fn output_read_after_a_part_left_out_takes_the_place_of_what_came_before() {
+        let mut code = exec();
+        code.polled(Ok(read("banner\n", 7, 7)));
+        code.polled(Ok(CodePoll {
+            skipped: 1000,
+            ..read("tail\n", 1012, 1012)
+        }));
+        assert_eq!(code.output, "tail\n", "never the banner joined to the tail");
+        assert_eq!(code.skipped, 1007, "all that comes before the tail");
+        code.polled(Ok(read("more\n", 1017, 1017)));
+        assert_eq!(code.output, "tail\nmore\n");
+        assert_eq!(code.skipped, 1007);
     }
 
     #[test]
