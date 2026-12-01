@@ -70,10 +70,11 @@ does, and what Package checks before anything is attached:
   [`assets/linux/colab-playground.desktop`](../assets/linux/colab-playground.desktop), and the icon
   in each size from `assets/icon/png` up to 512 pixels, laid out as under `~/.local/share`, where
   the commands in [USAGE.md](USAGE.md#add-it-to-the-applications-menu-on-linux) copy them. A
-  desktop matches the window to the entry by the window's app id, so the entry is named after it
-  and a test fails when the two differ. The job checks the entry with the `desktop-file-validate`
-  of that runner, so the entry can use only keys that version knows (desktop-file-utils 0.26 has
-  no `SingleMainWindow`, for one).
+  desktop matches the window to the entry by the window's app id (`APP_ID` in
+  [`crates/app/src/app.rs`](../crates/app/src/app.rs)), so the entry is named after it and a test
+  fails when the two differ. The job checks the entry with the `desktop-file-validate` of that
+  runner, which rejects keys newer than its version, so the entry uses only keys that version
+  knows.
 - **macOS: a `.zip` holding the `.app`.** An `.app` is a folder and a release asset must be a single
   file. The workflow assembles the bundle: an `Info.plist` it writes (identifier
   `io.github.scarletkc.colab-playground`, version from Cargo, copyright line from `LICENSE`), the
