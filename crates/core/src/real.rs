@@ -42,7 +42,7 @@ use crate::provision::{
 };
 use crate::quant::GgufListing;
 use crate::sessions::{
-    HardwareRate, Ledger, ServerSession, StopReason, TrackedSession, WatchdogInfo,
+    HardwareRate, Ledger, RunRecord, ServerSession, StopReason, TrackedSession, WatchdogInfo,
 };
 use crate::tunnel::{TunnelCtx, TunnelEvent, TunnelId, TunnelInfo, TunnelManager, TunnelSpec};
 use crate::updater::{self, Installed, SelfUpdate, UpdateProgress};
@@ -95,6 +95,7 @@ mod reconciliation_tests {
             watchdog: None,
             stopped: None,
             measured_rate: None,
+            run: None,
         };
         backend.inner.st().ledger.upsert(entry("old")).unwrap();
         let sample = backend.inner.reconciliation_sample();
@@ -131,6 +132,7 @@ mod reconciliation_tests {
                     watchdog: None,
                     stopped: None,
                     measured_rate: None,
+                    run: None,
                 })
                 .unwrap();
         }
@@ -172,6 +174,7 @@ mod reconciliation_tests {
                 watchdog: None,
                 stopped: None,
                 measured_rate: None,
+                run: None,
             })
             .unwrap();
         let listing = |endpoint: &str| {
@@ -228,6 +231,7 @@ mod reconciliation_tests {
             watchdog: None,
             stopped: None,
             measured_rate: None,
+            run: None,
         };
         let listing = |endpoints: &[&str]| -> Vec<RemoteAssignment> {
             endpoints
@@ -312,6 +316,7 @@ mod reconciliation_tests {
             watchdog: None,
             stopped: None,
             measured_rate: None,
+            run: None,
         };
         for endpoint in [
             None,
@@ -1662,6 +1667,7 @@ impl Backend for RealBackend {
             watchdog: outcome.watchdog.clone(),
             stopped: None,
             measured_rate: None,
+            run: None,
         })?;
         Ok(outcome)
     }
@@ -1981,21 +1987,107 @@ impl Backend for RealBackend {
                 name: Some(session.clone()),
             }
         };
+        let record = RunRecord {
+            plugin: manifest.id.clone(),
+            run_id: format!("{}-{}", manifest.id, &crate::accounts::nonce()[..8]),
+            started_at: self.inner.now(),
+            endpoints,
+            provisioned,
+            stop_on_failure: spec.stop_on_failure,
+            secrets: !secrets.is_empty(),
+        };
         let result = self.run_on(
-            &plugin, &account, &session, env, &secrets, &endpoints, &events, cancel,
+            &plugin, &account, &session, env, &secrets, &record, &events, cancel,
         );
-        // A cancelled run always gives back the runtime it provisioned.
+        if let Err(e) = &result {
+            if ends_run(e) {
+                self.forget_run(&account, &session, &record.run_id);
+            }
+            // A cancelled run always gives back the runtime it provisioned.
+            if provisioned && (e.kind == ErrorKind::Cancelled || spec.stop_on_failure) {
+                let _ = self.inner.stop(
+                    &target(&self.inner),
+                    &StopOptions {
+                        reason: StopReason::Provision,
+                    },
+                    &CancelToken::new(),
+                );
+            }
+        }
+        result
+    }
+
+    fn reattach_run(
+        &self,
+        target: &RuntimeRef,
+        events: Events<PluginRunEvent>,
+        cancel: &CancelToken,
+    ) -> Result<PluginRunOutcome> {
+        let session = target
+            .name
+            .clone()
+            .ok_or_else(|| Error::invalid("name", "the session has no local name"))?;
+        let (record, needs) = {
+            let st = self.inner.st();
+            let record = st
+                .ledger
+                .live(&target.account, &session)
+                .and_then(|e| e.run.clone())
+                .ok_or_else(|| {
+                    Error::invalid("session", "no plugin run is recorded on it")
+                        .with("session", &session)
+                })?;
+            let needs = st
+                .plugins
+                .get(&record.plugin)
+                .map(|p| p.manifest.needs.clone())
+                .unwrap_or_default();
+            (record, needs)
+        };
+        // The secrets the app keeps hide what the run prints here too. The ones typed into the
+        // run's form left with the app that started it: the runtime's kernel still hides them,
+        // and if it no longer can, nothing the script wrote is shown.
+        let mut secrets = Vec::new();
+        if let (false, Ok(helper)) = (needs.is_empty(), self.inner.helper()) {
+            for need in &needs {
+                if let Ok(Some(v)) = helper.secret_get(need.secret_name(), cancel) {
+                    secrets.push(v);
+                }
+            }
+        }
+        let result = self
+            .inner
+            .cli_for(&target.account, cancel)
+            .and_then(|(_g, cli, state)| {
+                self.follow(
+                    &cli,
+                    &state,
+                    &target.account,
+                    &session,
+                    &record,
+                    &secrets,
+                    &events,
+                    cancel,
+                )
+            });
+        if !secrets.is_empty() {
+            self.scrub_history(&session, &secrets, &events);
+        }
+        // Only the run's own end stops anything: a runtime the app could not reach may well
+        // be running the script still.
         if let Err(e) = &result
-            && provisioned
-            && (e.kind == ErrorKind::Cancelled || spec.stop_on_failure)
+            && ends_run(e)
         {
-            let _ = self.inner.stop(
-                &target(&self.inner),
-                &StopOptions {
-                    reason: StopReason::Provision,
-                },
-                &CancelToken::new(),
-            );
+            self.forget_run(&target.account, &session, &record.run_id);
+            if record.provisioned && (e.kind == ErrorKind::Cancelled || record.stop_on_failure) {
+                let _ = self.inner.stop(
+                    target,
+                    &StopOptions {
+                        reason: StopReason::Provision,
+                    },
+                    &CancelToken::new(),
+                );
+            }
         }
         result
     }
@@ -2244,12 +2336,12 @@ impl RealBackend {
         session: &str,
         env: Vec<(String, String)>,
         secrets: &[String],
-        endpoints: &[crate::plugins::ResolvedEndpoint],
+        record: &RunRecord,
         events: &Events<PluginRunEvent>,
         cancel: &CancelToken,
     ) -> Result<PluginRunOutcome> {
         let result = self.run_on_inner(
-            plugin, account, session, env, secrets, endpoints, events, cancel,
+            plugin, account, session, env, secrets, record, events, cancel,
         );
         if !secrets.is_empty() {
             self.scrub_history(session, secrets, events);
@@ -2265,12 +2357,12 @@ impl RealBackend {
         session: &str,
         mut env: Vec<(String, String)>,
         secrets: &[String],
-        endpoints: &[crate::plugins::ResolvedEndpoint],
+        record: &RunRecord,
         events: &Events<PluginRunEvent>,
         cancel: &CancelToken,
     ) -> Result<PluginRunOutcome> {
         let (_g, cli, state) = self.inner.cli_for(account, cancel)?;
-        let run_id = format!("{}-{}", plugin.manifest.id, &crate::accounts::nonce()[..8]);
+        let run_id = &record.run_id;
         let script_name = plugin
             .manifest
             .run
@@ -2300,14 +2392,53 @@ impl RealBackend {
         // history; scrub the secrets from it right away, success or not.
         self.scrub_history(session, secrets, events);
         launched?;
+        // The script runs now, whatever becomes of this app: a later one follows it from here.
+        // Best effort, as a failed write only loses that.
+        let _ = self
+            .inner
+            .st()
+            .ledger
+            .update(account, session, |e| e.run = Some(record.clone()));
         let _ = events.send(PluginRunEvent::Launched {
             session: session.to_owned(),
             run_id: run_id.clone(),
         });
+        self.follow(
+            &cli, &state, account, session, record, secrets, events, cancel,
+        )
+    }
+
+    /// Drops the record of the run `run_id` from its session: the run is over.
+    fn forget_run(&self, account: &AccountId, session: &str, run_id: &str) {
+        let mut st = self.inner.st();
+        st.ledger.change(account, session, |e| {
+            if e.run.as_ref().is_some_and(|r| r.run_id == run_id) {
+                e.run = None;
+            }
+        });
+        let _ = st.ledger.save_changes();
+    }
+
+    /// Polls a started run until it is ready, fails, or is cancelled.
+    #[allow(clippy::too_many_arguments)]
+    fn follow(
+        &self,
+        cli: &Cli,
+        state: &HostPath,
+        account: &AccountId,
+        session: &str,
+        record: &RunRecord,
+        secrets: &[String],
+        events: &Events<PluginRunEvent>,
+        cancel: &CancelToken,
+    ) -> Result<PluginRunOutcome> {
+        let run_id = record.run_id.clone();
+        let endpoints = &record.endpoints;
+        let withheld_told = std::cell::Cell::new(false);
         let nc = CancelToken::new();
-        let kill = |cli: &Cli| {
+        let kill = || {
             let _ = cli.exec_json(
-                &state,
+                state,
                 session,
                 &[(vm::ENV_RUN_ID.into(), run_id.clone())],
                 &vm::plugin_kill_snippet(),
@@ -2316,12 +2447,15 @@ impl RealBackend {
             );
         };
         let poll_at = |offset: u64| -> Result<vm::RunPoll> {
-            let env = vec![
+            let mut env = vec![
                 (vm::ENV_RUN_ID.into(), run_id.clone()),
                 (vm::ENV_LOG_OFFSET.into(), offset.to_string()),
             ];
+            if record.secrets {
+                env.push((vm::ENV_SCRUB_REQUIRED.into(), "1".into()));
+            }
             let poll = cli
-                .exec_json(&state, session, &env, &vm::plugin_poll_snippet(), 60, &nc)
+                .exec_json(state, session, &env, &vm::plugin_poll_snippet(), 60, &nc)
                 .and_then(|v| vm::parse_poll(&v))?;
             // The poll's printed output (log chunk, status) is recorded in the
             // CLI's history too. The VM side normally scrubs it already; if a
@@ -2336,6 +2470,11 @@ impl RealBackend {
             }
             if poll.skipped > 0 {
                 let _ = events.send(PluginRunEvent::LogSkipped {
+                    path: format!("{}/run.log", vm::run_dir(&run_id)),
+                });
+            }
+            if poll.withheld && !withheld_told.replace(true) {
+                let _ = events.send(PluginRunEvent::LogWithheld {
                     path: format!("{}/run.log", vm::run_dir(&run_id)),
                 });
             }
@@ -2362,7 +2501,7 @@ impl RealBackend {
                     exiting = false;
                 }
                 if cancel.is_cancelled() {
-                    kill(&cli);
+                    kill();
                     return Err(Error::cancelled());
                 }
                 let Ok(next) = poll_at(poll.offset) else {
@@ -2387,7 +2526,7 @@ impl RealBackend {
             };
             first = false;
             if self.inner.cfg.clock.sleep(wait, cancel).is_err() {
-                kill(&cli);
+                kill();
                 return Err(Error::cancelled());
             }
             let poll = match poll_at(offset) {
@@ -2461,4 +2600,13 @@ impl RealBackend {
             }
         }
     }
+}
+
+/// The run itself ended without being ready: it failed, or it was cancelled. Any other error is
+/// one of reaching the runtime, which says nothing about the run.
+fn ends_run(error: &Error) -> bool {
+    matches!(
+        error.kind,
+        ErrorKind::Cancelled | ErrorKind::PluginRunFailed
+    )
 }
