@@ -484,6 +484,9 @@ demo data. `mcp --help` prints the usage.
 | `extend_auto_stop` | `ctl extend` | `runtime`, `account`, `yes` |
 | `forward_port` | `ctl forward` | `runtime`, `port`, `local_port`, `health`, `account`, `yes` |
 | `close_forward` | `ctl close-forward` | `local_port`, `yes` |
+| `set_auto_stop` | `ctl set-auto-stop` | `runtime`, `account`, `yes` |
+| `refresh` | `ctl refresh` | `yes` |
+| `switch_account` | `ctl switch-account` | `account`, `yes` |
 | `get_operation` | `ctl operation` | `id`, `wait` |
 | `cancel_operation` | `ctl cancel` | `id`, `yes` |
 
@@ -491,8 +494,9 @@ demo data. `mcp --help` prints the usage.
   is an error (`isError`) when `ok` is `false`, with the codes in the table above; arguments the
   tool cannot take answer `invalid_arguments` that way too, with the same checks as `ctl`'s.
 - **Changes:** a tool that takes `yes` answers with a preview unless `yes` is `true`, as `ctl`
-  does without `--yes`. The tools say which of them only read, which start or extend something
-  (start, extend, forward) and which end something (stop, close a forward, cancel), so a client
+  does without `--yes`. The tools say which of them only read, which add something (start,
+  extend, forward, set an auto-stop) and which can end something (stop, close a forward, cancel,
+  refresh with its cost-guard round, switch accounts with the forwards it closes), so a client
   that asks before a call can tell them apart.
 - **Waiting:** `get_operation` waits at most 30 seconds in one call, because clients commonly
   give up on a call after a minute. Calling it again waits more; the operation goes on either way.

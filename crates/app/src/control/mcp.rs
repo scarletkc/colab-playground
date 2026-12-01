@@ -17,8 +17,8 @@ use colab_playground_core::backend::BackendKind as Flavor;
 use serde_json::{Map, Value, json};
 
 use super::{
-    CancelArgs, CloseForwardArgs, Code, Command, ExtendArgs, ForwardArgs, OperationArgs, Response,
-    StartArgs, StopArgs,
+    CancelArgs, CloseForwardArgs, Code, Command, ExtendArgs, ForwardArgs, OperationArgs,
+    RefreshArgs, Response, SetAutoStopArgs, StartArgs, StopArgs, SwitchAccountArgs,
     ctl::{self, CtlError, FAILED, MISUSED},
     kind_name, state_dir,
 };
@@ -459,9 +459,11 @@ impl From<Command> for Call {
 enum Effect {
     /// Reads what the app shows.
     Reads,
-    /// With `yes`, adds something that bills or lasts: a runtime, time, a forward.
+    /// With `yes`, adds something: a runtime, time before an auto-stop, a forward, an auto-stop
+    /// where there was none.
     Adds,
-    /// With `yes`, ends something: a runtime and what is on it, a forward, a start.
+    /// With `yes`, can end something: a runtime and what is on it, a forward, a start; a refresh
+    /// through its cost-guard round, a switch through the forwards it closes.
     Ends,
 }
 
@@ -647,7 +649,7 @@ const ACCOUNT_PARAM: Param = param("account", Kind::Text, false, ACCOUNT);
 const ID_PARAM: Param = param("id", Kind::Text, true, OPERATION_ID);
 
 /// The tools, one for each command `ctl` offers, in the order its usage lists them.
-const TOOLS: [Tool; 11] = [
+const TOOLS: [Tool; 14] = [
     Tool {
         name: "get_status",
         title: "Status",
@@ -752,8 +754,9 @@ would end. With yes: true it answers at once with an operation; follow it with g
         title: "Extend the auto-stop",
         description: "Moves the auto-stop of a runtime on the active account later by what the \
 app's Extend adds: the runtime limit in its Defaults, or two hours without one. Refused for a \
-runtime without an auto-stop, and while more time is left than one extension adds. Without \
-yes: true it changes nothing and answers with a preview.",
+runtime without an auto-stop (set_auto_stop gives one to a runtime this app started), and while \
+more time is left than one extension adds. Without yes: true it changes nothing and answers with \
+a preview.",
         effect: Effect::Adds,
         params: &[RUNTIME_PARAM, ACCOUNT_PARAM, YES_PARAM],
         build: |arguments| {
@@ -849,6 +852,65 @@ preview.",
         },
     },
     Tool {
+        name: "set_auto_stop",
+        title: "Set an auto-stop",
+        description: "Gives a runtime on the active account an auto-stop when it has none, as \
+the app's \"Set auto-stop\" does: the runtime limit in its Defaults from now, or two hours \
+without one. Only for a runtime this app started; an auto-stop that is there is moved with \
+extend_auto_stop. Without yes: true it changes nothing and answers with a preview.",
+        effect: Effect::Adds,
+        params: &[RUNTIME_PARAM, ACCOUNT_PARAM, YES_PARAM],
+        build: |arguments| {
+            Ok(Command::SetAutoStop(SetAutoStopArgs {
+                runtime: arguments.required_text("runtime")?,
+                account: arguments.text("account")?,
+                yes: arguments.yes()?,
+            })
+            .into())
+        },
+    },
+    Tool {
+        name: "refresh",
+        title: "Refresh usage and runtimes",
+        description: "Fetches the usage of every saved account and lists their runtimes again, \
+as the app's refresh does. While the app manages runtimes, the cost-guard round that comes with \
+it stops any that crossed one of their limits. Without yes: true it fetches nothing and answers \
+with a preview that says whether a round comes with it. With yes: true it answers with an \
+operation that ends once list_runtimes and get_usage show what it found.",
+        effect: Effect::Ends,
+        params: &[YES_PARAM],
+        build: |arguments| {
+            Ok(Command::Refresh(RefreshArgs {
+                yes: arguments.yes()?,
+            })
+            .into())
+        },
+    },
+    Tool {
+        name: "switch_account",
+        title: "Switch account",
+        description: "Makes a saved account the active one, as the app's switch does. It closes \
+the active account's port forwards; that account's runtimes keep running and billing. Without \
+yes: true it switches nothing and answers with a preview of what closes and what keeps running.",
+        effect: Effect::Ends,
+        params: &[
+            param(
+                "account",
+                Kind::Text,
+                true,
+                "The email or id of a saved account, as list_accounts lists them.",
+            ),
+            YES_PARAM,
+        ],
+        build: |arguments| {
+            Ok(Command::SwitchAccount(SwitchAccountArgs {
+                account: arguments.required_text("account")?,
+                yes: arguments.yes()?,
+            })
+            .into())
+        },
+    },
+    Tool {
         name: "get_operation",
         title: "Follow an operation",
         description: "How a change begun by another tool is going: running, succeeded, failed \
@@ -917,7 +979,8 @@ mod tests {
         backend::{BackendError, Build},
         control::{
             CancelArgs, CloseForwardArgs, CtlError, ExtendArgs, ForwardArgs, OperationArgs,
-            Response, StartArgs, StopArgs, ctl, listen,
+            RefreshArgs, Response, SetAutoStopArgs, StartArgs, StopArgs, SwitchAccountArgs, ctl,
+            listen,
         },
     };
 
@@ -1009,6 +1072,9 @@ mod tests {
             Command::Extend(_) => "extend_auto_stop",
             Command::Forward(_) => "forward_port",
             Command::CloseForward(_) => "close_forward",
+            Command::SetAutoStop(_) => "set_auto_stop",
+            Command::Refresh(_) => "refresh",
+            Command::SwitchAccount(_) => "switch_account",
             Command::Operation(_) => "get_operation",
             Command::Cancel(_) => "cancel_operation",
         })
@@ -1113,6 +1179,35 @@ mod tests {
                 Command::CloseForward(CloseForwardArgs {
                     local_port: 8000,
                     yes: false,
+                })
+                .into(),
+            ),
+            (
+                "set_auto_stop",
+                json!({ "runtime": "t4-91c2", "account": "ada@example.com" }),
+                Command::SetAutoStop(SetAutoStopArgs {
+                    runtime: "t4-91c2".into(),
+                    account: Some("ada@example.com".into()),
+                    yes: false,
+                })
+                .into(),
+            ),
+            (
+                "refresh",
+                json!({}),
+                Command::Refresh(RefreshArgs { yes: false }).into(),
+            ),
+            (
+                "refresh",
+                json!({ "yes": true }),
+                Command::Refresh(RefreshArgs { yes: true }).into(),
+            ),
+            (
+                "switch_account",
+                json!({ "account": "lin@example.com", "yes": true }),
+                Command::SwitchAccount(SwitchAccountArgs {
+                    account: "lin@example.com".into(),
+                    yes: true,
                 })
                 .into(),
             ),
@@ -1404,6 +1499,17 @@ mod tests {
         assert_eq!(stop["inputSchema"]["required"], json!(["runtime"]));
         let start = tool("start_runtime");
         assert_eq!(start["annotations"]["destructiveHint"], false);
+        for (name, destructive) in [
+            ("set_auto_stop", false),
+            ("refresh", true),
+            ("switch_account", true),
+        ] {
+            assert_eq!(
+                tool(name)["annotations"]["destructiveHint"],
+                destructive,
+                "{name}: a refresh's cost-guard round can stop a runtime, a switch closes forwards"
+            );
+        }
         assert_eq!(
             start["inputSchema"]["properties"]["hardware"]["enum"],
             json!(["CPU", "T4", "L4", "G4", "A100", "H100", "V5E1", "V6E1"])
