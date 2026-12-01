@@ -28,6 +28,7 @@ import functools
 import http.server
 import json
 import keyword
+import math
 import os
 import re
 import signal
@@ -149,9 +150,18 @@ def notebook_url(link):
         raise ValueError("this Colab link names no notebook on GitHub or Google Drive")
     if host == "github.com" and len(segs) >= 5 and segs[2] in ("blob", "raw"):
         return raw_github(segs[0], segs[1], segs[3:])
-    if host == "huggingface.co" and "blob" in segs[:4]:
-        segs[segs.index("blob")] = "resolve"
-        return urllib.parse.urlunsplit(("https", host, "/" + "/".join(segs), parts.query, ""))
+    if host == "huggingface.co":
+        # A file's page is <repo>/blob/<revision>/<path>, where the repo is
+        # owner/name (after datasets/ or spaces/ for those) or, for the oldest
+        # models, a name alone. The marker is found by its place, since an
+        # owner or a repo can be called "blob" too.
+        first = 1 if segs[:1] in (["datasets"], ["spaces"]) else 0
+        for at in (first + 2, first + 1):
+            if len(segs) > at + 2 and segs[at] in ("blob", "resolve", "raw"):
+                if segs[at] == "blob":
+                    segs[at] = "resolve"
+                    return urllib.parse.urlunsplit(("https", host, "/" + "/".join(segs), parts.query, ""))
+                break
     if host == "drive.google.com":
         if len(segs) >= 3 and segs[:2] == ["file", "d"]:
             return drive(segs[2])
@@ -241,7 +251,26 @@ def parse_parameters(text):
     bad = [k for k in value if not k.isidentifier() or keyword.iskeyword(k)]
     if bad:
         raise ValueError("not a Python variable name: %s" % ", ".join(bad))
+    odd = [k for k, v in value.items() if not finite(v)]
+    if odd:
+        raise ValueError("NaN, Infinity and numbers too large for a float cannot be set: %s" % ", ".join(odd))
     return value
+
+
+def finite(value):
+    """Whether every number in `value` can be written as Python: JSON's NaN and
+    Infinity, and numbers too large for a float, would come out as `nan` and
+    `inf`, which a fresh kernel does not know."""
+    todo = [value]
+    while todo:
+        v = todo.pop()
+        if isinstance(v, float) and not math.isfinite(v):
+            return False
+        if isinstance(v, dict):
+            todo.extend(v.values())
+        elif isinstance(v, list):
+            todo.extend(v)
+    return True
 
 
 def cell_source(cell):
@@ -305,6 +334,7 @@ class Echo:
         self.emit, self.every = emit, every
         self.line = ""  # the unfinished line as it reads now
         self.redrawn = False
+        self.restart = False  # after a \r: the next text draws the line again
         self.shown = None  # the state of it copied last
         self.at = None
 
@@ -314,7 +344,7 @@ class Echo:
             line = self._apply(part)
             if line != self.shown:
                 self.emit(line)
-            self.line, self.redrawn, self.shown = "", False, None
+            self.line, self.redrawn, self.restart, self.shown = "", False, False, None
         self.line = self._apply(rest)
         if self.redrawn and self.line and self.line != self.shown and (
                 self.at is None or now - self.at >= self.every):
@@ -324,14 +354,20 @@ class Echo:
     def flush(self):
         if self.line and self.line != self.shown:
             self.emit(self.line)
-        self.line, self.redrawn, self.shown = "", False, None
+        self.line, self.redrawn, self.restart, self.shown = "", False, False, None
 
     def _apply(self, part):
-        if "\r" not in part:
-            return self.line + part
-        self.redrawn = True
-        drawn = [s for s in part.split("\r") if s]
-        return drawn[-1] if drawn else self.line
+        """The line once `part` is written to it. Text after a \\r draws the
+        line again, also when the \\r ended an earlier write, as
+        print(..., end="\\r") leaves it."""
+        line = self.line
+        for i, piece in enumerate(part.split("\r")):
+            if i:
+                self.redrawn = self.restart = True
+            if piece:
+                line = piece if self.restart else line + piece
+                self.restart = False
+        return line
 
 
 def log_line(text):
@@ -600,8 +636,9 @@ def main():
     if params:
         outputs["parameters"] = ", ".join(params)
     # Nothing runs any more, but the runtime still bills: say so where the run ends.
-    status("ready", "results", "ran %d cells in %s; the results are in %s, and the runtime keeps billing "
-           "until it is stopped" % (total, took, OUTPUTS), progress=1.0, outputs=outputs)
+    status("ready", "results", "ran %d %s in %s; the results are in %s, and the runtime keeps billing "
+           "until it is stopped" % (total, "cell" if total == 1 else "cells", took, OUTPUTS),
+           progress=1.0, outputs=outputs)
     server.serve_forever()
 
 
@@ -637,6 +674,14 @@ def self_test():
           "https://drive.google.com/uc?export=download&id=1AbC")
     check("hf blob", notebook_url("https://huggingface.co/datasets/o/r/blob/main/n.ipynb"),
           "https://huggingface.co/datasets/o/r/resolve/main/n.ipynb")
+    check("hf repo named blob", notebook_url("https://huggingface.co/o/blob/blob/main/n.ipynb"),
+          "https://huggingface.co/o/blob/resolve/main/n.ipynb")
+    check("hf resolve kept", notebook_url("https://huggingface.co/o/blob/resolve/main/n.ipynb"),
+          "https://huggingface.co/o/blob/resolve/main/n.ipynb")
+    check("hf raw kept", notebook_url("https://huggingface.co/o/blob/raw/main/n.ipynb"),
+          "https://huggingface.co/o/blob/raw/main/n.ipynb")
+    check("hf model without owner", notebook_url("https://huggingface.co/gpt2/blob/main/n.ipynb"),
+          "https://huggingface.co/gpt2/resolve/main/n.ipynb")
     check("plain", notebook_url("https://example.com/x/n.ipynb?a=1#f"), "https://example.com/x/n.ipynb?a=1")
     raises("http", lambda: notebook_url("http://example.com/n.ipynb"))
     raises("no scheme", lambda: notebook_url("github.com/o/r/blob/main/n.ipynb"))
@@ -663,6 +708,11 @@ def self_test():
     raises("params json", lambda: parse_parameters("{epochs: 3}"))
     raises("params keyword", lambda: parse_parameters('{"class": 1}'))
     raises("params name", lambda: parse_parameters('{"a-b": 1}'))
+    raises("params NaN", lambda: parse_parameters('{"lr": NaN}'))
+    raises("params Infinity inside", lambda: parse_parameters('{"cfg": {"a": [1, -Infinity]}}'))
+    raises("params too large", lambda: parse_parameters('{"lr": 1e400}'))
+    check("params large", parse_parameters('{"x": 1e308, "n": 123456789012345678901}'),
+          {"x": 1e308, "n": 123456789012345678901})
 
     def code(src, *tags):
         return {"cell_type": "code", "source": src, "metadata": {"tags": list(tags)}}
@@ -705,6 +755,12 @@ def self_test():
     echo.write("tail", 16)
     echo.flush()
     check("echo", lines, ["plain", "half line", "red", "10%|##", "50%|##", "100%|##", "tail"])
+    lines = []
+    echo = Echo(lines.append, every=10)
+    for now, text in enumerate(("10%\r", "20%\r", "done\n", "50%\r", "\n", "90%\r")):
+        echo.write(text, now)
+    echo.flush()
+    check("echo after a write that ends in \\r", lines, ["10%", "done", "50%", "90%"])
 
     check("duration s", duration(59), "59s")
     check("duration m", duration(61), "1m 01s")
