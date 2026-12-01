@@ -250,6 +250,10 @@ pub struct TrackedSession {
     /// the account's only runtime: what its hardware burns, not an estimate.
     #[serde(default)]
     pub measured_rate: Option<RateReading>,
+    /// When the app connected the user's Google Drive to it, which stays connected until the
+    /// runtime stops. `None` says only that the app did not.
+    #[serde(default, with = "serde_secs::option")]
+    pub drive_connected_at: Option<SystemTime>,
     /// The latest plugin run started on it, while that run may still be running or serving:
     /// what the app needs to follow the run again after it restarts.
     #[serde(default)]
@@ -641,6 +645,7 @@ mod tests {
                 }),
                 stopped: None,
                 measured_rate: None,
+                drive_connected_at: None,
                 run: None,
             })
             .unwrap();
@@ -672,6 +677,7 @@ mod tests {
             watchdog: None,
             stopped: None,
             measured_rate: None,
+            drive_connected_at: None,
             run: None,
         }
     }
@@ -866,6 +872,7 @@ mod tests {
             watchdog: Some(wd),
             stopped: None,
             measured_rate: None,
+            drive_connected_at: None,
             run: None,
         };
         assert_eq!(s.auto_stop_at(), Some(t0 + Duration::from_secs(600)));
