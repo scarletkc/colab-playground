@@ -559,15 +559,17 @@ demo data. `mcp --help` prints the usage.
 | `switch_account` | `ctl switch-account` | `account`, `yes` |
 | `get_operation` | `ctl operation` | `id`, `wait` |
 | `cancel_operation` | `ctl cancel` | `id`, `yes` |
+| `run_code` | `ctl exec` | `runtime`, `code`, `language` (`python` or `bash`), `account`, `yes` |
 
 - **Answers:** what `ctl` would print, as the call's text and as its structured content. The call
   is an error (`isError`) when `ok` is `false`, with the codes in the table above; arguments the
   tool cannot take answer `invalid_arguments` that way too, with the same checks as `ctl`'s.
 - **Changes:** a tool that takes `yes` answers with a preview unless `yes` is `true`, as `ctl`
   does without `--yes`. The tools say which of them only read, which add something (start,
-  extend, forward, set an auto-stop) and which can end something (stop, close a forward, cancel,
-  refresh with its cost-guard round, switch accounts with the forwards it closes), so a client
-  that asks before a call can tell them apart.
+  extend, forward, set an auto-stop) and which can end or delete something (stop, close a
+  forward, cancel, refresh with its cost-guard round, switch accounts with the forwards it
+  closes, run code), so a client that asks before a call can tell them apart. `run_code` takes
+  the code itself, at most 256 KiB, as `ctl exec --code` does.
 - **Waiting:** `get_operation` waits at most 30 seconds in one call, because clients commonly
   give up on a call after a minute. Calling it again waits more; the operation goes on either way.
 - **Cancelling:** calls are answered one at a time, in the order they came. A call that the client

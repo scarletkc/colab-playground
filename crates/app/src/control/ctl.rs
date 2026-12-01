@@ -270,6 +270,24 @@ pub(super) fn check_health(flag: &'static str, value: &str) -> Result<(), CtlErr
     })
 }
 
+/// Code to run, as read from `source`: at most [`MAX_CODE_BYTES`] of UTF-8 text, not all blank.
+pub(super) fn check_code(source: &str, bytes: Vec<u8>) -> Result<String, CtlError> {
+    let unusable = |reason: String| CtlError::UnusableCode {
+        source: source.to_owned(),
+        reason,
+    };
+    if bytes.len() > MAX_CODE_BYTES {
+        return Err(unusable(format!(
+            "more than the {MAX_CODE_BYTES} bytes of code that one run takes"
+        )));
+    }
+    let code = String::from_utf8(bytes).map_err(|_| unusable("not UTF-8 text".to_owned()))?;
+    if code.trim().is_empty() {
+        return Err(unusable("no code to run".to_owned()));
+    }
+    Ok(code)
+}
+
 /// The value of `flag`: after `=`, or the next argument unless that is a flag too.
 fn value_of<'a>(
     flag: &'static str,
@@ -520,21 +538,11 @@ fn load_code(code: Option<&str>, file: Option<&str>) -> Result<String, CtlError>
             fs::File::open(path).and_then(read_code),
         ),
     };
-    let unusable = |reason: String| CtlError::UnusableCode {
+    let bytes = read.map_err(|error| CtlError::UnusableCode {
         source: source.clone(),
-        reason,
-    };
-    let bytes = read.map_err(|error| unusable(error.to_string()))?;
-    if bytes.len() > MAX_CODE_BYTES {
-        return Err(unusable(format!(
-            "more than the {MAX_CODE_BYTES} bytes of code that exec takes"
-        )));
-    }
-    let code = String::from_utf8(bytes).map_err(|_| unusable("not UTF-8 text".to_owned()))?;
-    if code.trim().is_empty() {
-        return Err(unusable("no code to run".to_owned()));
-    }
-    Ok(code)
+        reason: error.to_string(),
+    })?;
+    check_code(&source, bytes)
 }
 
 fn read_code(reader: impl Read) -> io::Result<Vec<u8>> {
