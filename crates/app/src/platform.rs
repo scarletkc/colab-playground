@@ -205,6 +205,59 @@ pub const TRAY_PNG: &[u8] = include_bytes!("../../../assets/icon/png/icon-32.png
 #[cfg(not(windows))]
 pub const TRAY_PNG: &[u8] = include_bytes!("../../../assets/icon/png/icon-64.png");
 
+/// How long the app waits for a Linux desktop to say whether a tray shows icons. It has just
+/// taken one, so it answers at once unless it is stuck.
+#[cfg(target_os = "linux")]
+const TRAY_ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Whether a tray shows the icon the desktop took. On Linux the program that takes icons (the
+/// StatusNotifierWatcher) can run with no tray to show them, as in a GNOME session where a KDE
+/// program started one, so it is asked; a desktop that does not answer counts as no tray.
+#[cfg(target_os = "linux")]
+pub fn tray_shows_icons() -> bool {
+    ask_tray_watcher().unwrap_or_else(|error| {
+        log::warn!("tray: could not learn whether a tray shows icons: {error:#}");
+        false
+    })
+}
+
+/// Elsewhere the system shows every tray icon it takes.
+#[cfg(not(target_os = "linux"))]
+pub fn tray_shows_icons() -> bool {
+    true
+}
+
+#[cfg(target_os = "linux")]
+fn ask_tray_watcher() -> anyhow::Result<bool> {
+    use anyhow::Context as _;
+    let (done, answer) = std::sync::mpsc::channel();
+    // Off this thread: a stuck bus must not hang the app.
+    std::thread::Builder::new()
+        .name("tray-watcher".into())
+        .spawn(move || {
+            done.send(futures::executor::block_on(tray_host_registered()))
+                .ok();
+        })?;
+    let registered = answer
+        .recv_timeout(TRAY_ANSWER_WAIT)
+        .with_context(|| format!("no answer in {TRAY_ANSWER_WAIT:?}"))??;
+    Ok(registered)
+}
+
+#[cfg(target_os = "linux")]
+async fn tray_host_registered() -> zbus::Result<bool> {
+    const WATCHER: &str = "org.kde.StatusNotifierWatcher";
+    let connection = zbus::Connection::session().await?;
+    let watcher = zbus::proxy::Builder::<zbus::Proxy<'_>>::new(&connection)
+        .destination(WATCHER)?
+        .path("/StatusNotifierWatcher")?
+        .interface(WATCHER)?
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()
+        .await?;
+    watcher.get_property("IsStatusNotifierHostRegistered").await
+}
+
 /// Microsoft's guide to installing WSL, offered when it is missing.
 pub const WSL_INSTALL_URL: &str = "https://learn.microsoft.com/windows/wsl/install";
 

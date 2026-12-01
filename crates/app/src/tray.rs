@@ -60,12 +60,17 @@ fn sync(state: &Entity<AppState>, cx: &mut App) {
     }
     // The old icon goes first: its labels are in the old language.
     cx.global_mut::<Tray>().icon = None;
-    let icon = wanted.and_then(|_| {
-        TrayIcon::new(look(cx), items(cx), pick, cx)
-            .inspect_err(|error| {
-                log::warn!("tray: no icon, so closing the window quits: {error:#}");
-            })
-            .ok()
+    let icon = wanted.and_then(|_| match TrayIcon::new(look(cx), items(cx), pick, cx) {
+        Err(error) => {
+            log::warn!("tray: no icon, so closing the window quits: {error:#}");
+            None
+        }
+        // Linux can take an icon that no tray shows, which is no way back to the window.
+        Ok(_) if !platform::tray_shows_icons() => {
+            log::warn!("tray: no tray shows the icon, so closing the window quits");
+            None
+        }
+        Ok(icon) => Some(icon),
     });
     let status = match (&icon, wanted) {
         (Some(_), _) => TrayStatus::Shown,
