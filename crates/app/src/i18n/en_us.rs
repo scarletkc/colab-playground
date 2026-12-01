@@ -577,6 +577,10 @@ pub(super) const MESSAGES: Messages = &[
         ERR_EXTENSION_NOT_DUE,
         "Not extended: the command line can extend an auto-stop only when no more time is left than one extension adds. To add time now, use Extend on the runtime.",
     ),
+    (
+        ERR_HAS_AUTO_STOP,
+        "Not set: this runtime already has an auto-stop, which the command line moves only by extending it.",
+    ),
     (ERR_BUSY, "Another account task is running."),
     (
         ERR_PROVISION_EXHAUSTED,

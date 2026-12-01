@@ -261,7 +261,7 @@ nothing on its own: it never starts the app, signs in or runs `colab`.
 | `already_stopping` | That runtime is being stopped already. |
 | `account_not_active` | `extend`, `set-auto-stop` and `forward` act only on runtimes of the active account, as the window does; `switch-account` changes it. |
 | `no_auto_stop` | `extend` named a runtime without an auto-stop: one opened in the browser or another tool, or one whose auto-stop is off because it was started without one or cancelled (`set-auto-stop` gives one to a runtime this app started). |
-| `has_auto_stop` | `set-auto-stop` named a runtime that has an auto-stop; `extend` moves it. |
+| `has_auto_stop` | `set-auto-stop` named a runtime that has an auto-stop; `extend` moves it. Right after an auto-stop was set it can come as a failed operation instead. |
 | `not_managed` | `set-auto-stop` named a runtime this app did not start (opened in the browser or another tool), which has no watchdog of the app's to put an auto-stop on. |
 | `auto_stop_changing` | That runtime's auto-stop is being extended, set or cancelled already. |
 | `extension_not_due` | `extend` named a runtime with more time left before its auto-stop than one extension adds; ask again once that much or less is left. Right after an extension it can come as a failed operation instead. |
@@ -383,30 +383,34 @@ Changing things:
   the runtime cannot start its watchdog again. No option chooses another time. Only a runtime
   this app started can get one (`not_managed` for the others), and only one that has none
   (`has_auto_stop`): an auto-stop that is there is moved by `extend`, which never puts it more
-  than two extensions away. Cancelling an auto-stop stays in the window, because it loosens a
-  cost guard. `<runtime>` and `--account` name it as for `stop`. The preview holds `runtime` (as
-  in `sessions`) and `auto_stop_in`. Once the operation succeeded, its `outcome` holds
-  `auto_stop_at` and `auto_stop_on_runtime_at`, as an extension's does (`null`: the watchdog
-  could not be started, so the stop holds only while the app runs).
+  than two extensions away. Right after an auto-stop was set, before `sessions` shows it, the
+  request can be accepted and the operation then end `failed` with the error `has_auto_stop`.
+  Cancelling an auto-stop stays in the window, because it loosens a cost guard. `<runtime>` and
+  `--account` name it as for `stop`. The preview holds `runtime` (as in `sessions`) and
+  `auto_stop_in`. Once the operation succeeded, its `outcome` holds `auto_stop_at` and
+  `auto_stop_on_runtime_at`, as an extension's does (`null`: the watchdog could not be started,
+  so the stop holds only while the app runs).
 - **`refresh`** fetches the usage of every saved account and lists their runtimes again, as the
   window's refresh does. While the app manages runtimes, the cost-guard round that comes with it
   stops any of them that crossed one of its limits, as the rounds the app runs on its own do;
   that is why it needs changes allowed. The preview holds `accounts` (`id`, `email`), whose
   usage is fetched and whose runtimes are listed, `guard_round`, whether a round comes with it,
   and `guarded`, the runtimes the round checks (as in `sessions`; `null` while the runtimes are
-  not listed). The operation ends once the usage is back and the runtimes have been listed again
-  after it, so `usage` and `sessions` then show what it found; a runtime the round stopped is in
-  `ended` with the reason `guard`. It succeeds also when an account could not be read: that
-  account is marked in `usage` and `sessions` as the window marks it. It fails only when the
-  usage or the runtimes could not be fetched at all.
+  not listed, or an account's could not be). The operation ends once the usage is back and the
+  runtimes have been listed again after it, so `usage` and `sessions` then show what it found; a
+  runtime the round stopped is in `ended` with the reason `guard`. It succeeds also when an
+  account could not be read: that account is marked in `usage` and `sessions` as the window
+  marks it. It fails only when the usage or the runtimes could not be fetched at all, or when
+  the runtimes could not be listed again because the CLI or the last saved account went away
+  meanwhile.
 - **`switch-account <account>`** makes a saved account the active one, as the window's switch
   does. `<account>` is an email, in any case, or an account id, as `accounts` lists them. The
   preview holds what the switch dialog lists: `from` (`null` when no saved account is active) and
   `to`, each with `id` and `email`; `forwards_closing`, the forwards the switch closes (as in
   `sessions`, with their `url`); and `runtimes_left_running`, the runtimes on the account
   switched from, as in `sessions` (`null` when that account's runtimes are not known). Those keep
-  running and billing: the ones this app started until their auto-stop, the others until they
-  are stopped. Signing in and removing an account stay in the window.
+  running and billing until their auto-stop, or, where there is none, until they are stopped.
+  Signing in and removing an account stay in the window.
 - **Operations.** Every change answers `--yes` at once with `{"operation": {…}}`, as
   `ctl operation <id>` shows it: each waits on Colab or on a forward's connection, which takes
   seconds or longer, and the app answers one request at a time. An operation has `id`, `kind`

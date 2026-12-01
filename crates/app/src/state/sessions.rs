@@ -435,6 +435,10 @@ impl AppState {
     /// [`Self::set_auto_stop`] `by` from now, for the command-line operation `operation` when
     /// there is one. The caller has checked that `target` is listed without an auto-stop and
     /// that its auto-stop is not being changed already.
+    ///
+    /// A program can ask again and again, so its auto-stop is refused where there is one
+    /// already. Core checks that against what it reads inside the call, because the listing
+    /// here is read again only once an auto-stop has been set and can be older than it.
     pub(super) fn set_auto_stop_for(
         &mut self,
         target: RuntimeRef,
@@ -443,10 +447,17 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         let work_target = target.clone();
+        let from_command_line = operation.is_some();
         self.run_backend(
             Op::Extend(key_of(&target)),
             cx,
-            move |backend, cancel| backend.set_auto_stop(&work_target, by, cancel),
+            move |backend, cancel| {
+                if from_command_line {
+                    backend.set_auto_stop_if_none(&work_target, by, cancel)
+                } else {
+                    backend.set_auto_stop(&work_target, by, cancel)
+                }
+            },
             move |state, result, cx| {
                 if let Some(id) = &operation {
                     state.operation_extended(id, result.as_ref());

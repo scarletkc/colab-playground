@@ -86,6 +86,7 @@ pub fn kind_key(kind: ErrorKind) -> Option<&'static str> {
         K::CommandTooLong => keys::ERR_COMMAND_TOO_LONG,
         K::SessionLimitReached => keys::ERR_SESSION_LIMIT,
         K::ExtensionNotDue => keys::ERR_EXTENSION_NOT_DUE,
+        K::HasAutoStop => keys::ERR_HAS_AUTO_STOP,
         K::Busy => keys::ERR_BUSY,
         K::ProvisionExhausted => keys::ERR_PROVISION_EXHAUSTED,
         K::OrphanSuspected => keys::ERR_ORPHAN_SUSPECTED,
@@ -183,6 +184,7 @@ mod tests {
             ErrorKind::UpdateUnverified,
             ErrorKind::UpdateUnavailable,
             ErrorKind::ExtensionNotDue,
+            ErrorKind::HasAutoStop,
             ErrorKind::Other,
         ];
         for kind in kinds {

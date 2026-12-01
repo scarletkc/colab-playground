@@ -480,6 +480,10 @@ pub(super) const MESSAGES: Messages = &[
         ERR_EXTENSION_NOT_DUE,
         "未延長：只有剩餘時間不超過一次延長所加的時長時，命令列才能延長自動停止。若要現在加時，請使用執行階段上的「延長」。",
     ),
+    (
+        ERR_HAS_AUTO_STOP,
+        "未設定：這個執行階段已經有自動停止，命令列只能透過延長來移動它。",
+    ),
     (ERR_BUSY, "另一個帳號工作正在進行。"),
     (
         ERR_PROVISION_EXHAUSTED,

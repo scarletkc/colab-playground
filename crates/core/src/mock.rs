@@ -1668,6 +1668,15 @@ impl Backend for MockBackend {
         self.move_auto_stop(target, |_| Ok(runtime), cancel)
     }
 
+    fn set_auto_stop_if_none(
+        &self,
+        target: &RuntimeRef,
+        runtime: Duration,
+        cancel: &CancelToken,
+    ) -> Result<Extension> {
+        self.move_auto_stop(target, |left| set_if_none(left, runtime), cancel)
+    }
+
     fn cancel_auto_stop(&self, target: &RuntimeRef, cancel: &CancelToken) -> Result<()> {
         self.require_active(&target.account)?;
         let name = target
@@ -3457,6 +3466,54 @@ mod tests {
         refused(&m, limit);
         assert!(!alive(&m), "the watchdog was not started again");
         assert_eq!(entry(&m), before);
+    }
+
+    #[test]
+    fn an_auto_stop_if_none_is_set_only_where_none_is_ahead() {
+        // Without a step on the clock, the call reads exactly the time left set up here.
+        let (mut cfg, clock) = MockConfig::headless(MockScenario::single());
+        cfg.step_delay = Duration::ZERO;
+        let m = MockBackend::new(cfg);
+        let (tx, _rx) = mpsc::channel();
+        let spec = ProvisionSpec {
+            accelerator: Accelerator::T4,
+            ..m.defaults().provision_spec("t4-none")
+        };
+        m.provision(spec, tx, &nc()).unwrap();
+        let (rt, _) = tracked_watchdog(&m, "t4-none");
+        let account = rt.id.account.clone();
+        let limit = m.defaults().max_runtime.unwrap();
+        let entry = |m: &MockBackend| m.w().ledger.live(&account, "t4-none").cloned().unwrap();
+        let refused = |m: &MockBackend| {
+            let error = m.set_auto_stop_if_none(&rt.id, limit, &nc()).unwrap_err();
+            assert!(error.is(ErrorKind::HasAutoStop), "{error}");
+        };
+
+        // One that is ahead stays where it is, however close.
+        let stop = tracked_watchdog(&m, "t4-none").0.auto_stop_at.unwrap();
+        let before = entry(&m);
+        refused(&m);
+        assert_eq!(entry(&m), before, "the ledger is left as it was");
+        clock.advance(stop.duration_since(m.now()).unwrap() - Duration::from_secs(1));
+        refused(&m);
+        assert_eq!(entry(&m), before);
+
+        // Once there is none, it is set a runtime limit from now.
+        m.cancel_auto_stop(&rt.id, &nc()).unwrap();
+        let set = m.set_auto_stop_if_none(&rt.id, limit, &nc()).unwrap();
+        assert_eq!(set.runtime, limit);
+        assert!(set.watchdog.armed);
+        assert_eq!(set.auto_stop_at(), m.now() + limit);
+        refused(&m);
+        assert_eq!(
+            tracked_watchdog(&m, "t4-none").0.auto_stop_at,
+            Some(set.auto_stop_at())
+        );
+
+        // The window's own set still moves it.
+        clock.advance(Duration::from_secs(60));
+        let moved = m.set_auto_stop(&rt.id, limit, &nc()).unwrap();
+        assert_eq!(moved.auto_stop_at(), m.now() + limit);
     }
 
     #[test]

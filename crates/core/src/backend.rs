@@ -152,6 +152,17 @@ pub(crate) fn extend_if_due(time_left: Duration, by: Duration) -> Result<Duratio
     )))
 }
 
+/// The time to the new auto-stop for [`Backend::set_auto_stop_if_none`], or why there is none.
+pub(crate) fn set_if_none(time_left: Duration, runtime: Duration) -> Result<Duration> {
+    if time_left.is_zero() {
+        return Ok(runtime);
+    }
+    Err(Error::new(ErrorKind::HasAutoStop).detail(format!(
+        "{} s left before the auto-stop, which only an extension moves",
+        time_left.as_secs_f64().ceil()
+    )))
+}
+
 /// Options for stopping a runtime (more pre-stop steps will be added here).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StopOptions {
@@ -396,6 +407,19 @@ pub trait Backend: Send + Sync {
     /// Errors (with nothing recorded) are those of reaching the runtime, e.g.
     /// `AccountNotActive` or `SessionGone`.
     fn set_auto_stop(
+        &self,
+        target: &RuntimeRef,
+        runtime: Duration,
+        cancel: &CancelToken,
+    ) -> Result<Extension>;
+    /// [`Backend::set_auto_stop`] for a caller that can ask again and again, such as a
+    /// program: refused with [`ErrorKind::HasAutoStop`] while the session has an auto-stop
+    /// still ahead, before anything is changed. An auto-stop that is there moves only by
+    /// [`Backend::extend_session_if_due`], which keeps it within its limit.
+    ///
+    /// The time left is the one [`Backend::extend_session`] reads inside the call, so an
+    /// auto-stop the caller's listing does not show yet counts.
+    fn set_auto_stop_if_none(
         &self,
         target: &RuntimeRef,
         runtime: Duration,

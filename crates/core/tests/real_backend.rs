@@ -712,6 +712,36 @@ fn an_extension_when_due_is_refused_without_moving_the_runtimes_deadline() {
     assert!(deadline_sends(&f) > sent);
 }
 
+/// An auto-stop a program may ask for again and again is set only where none is ahead, and a
+/// refused one sends nothing that moves the deadline.
+#[test]
+fn an_auto_stop_if_none_is_refused_without_moving_the_runtimes_deadline() {
+    let f = fixture();
+    f.adopt_alice();
+    let spec = ProvisionSpec::new("none", Accelerator::T4, &Defaults::default());
+    let (tx, _rx) = channel();
+    f.b.provision(spec, tx, &nc()).unwrap();
+    let limit = Defaults::default().max_runtime.unwrap();
+    let vm = |f: &Fixture| f.assignments("alice").values().next().unwrap()["watchdog"].clone();
+
+    let (rt, wd) = f.listed_watchdog("none");
+    let on_vm = vm(&f);
+    let error = f.b.set_auto_stop_if_none(&rt.id, limit, &nc()).unwrap_err();
+    assert!(error.is(ErrorKind::HasAutoStop), "{error}");
+    assert_eq!(vm(&f), on_vm, "the watchdog on the runtime is as it was");
+    let (after, wd_after) = f.listed_watchdog("none");
+    assert_eq!(wd_after, wd, "the ledger keeps the watchdog it had");
+    assert_eq!(after.auto_stop_at, rt.auto_stop_at);
+
+    // Once it is cancelled, there is none to keep.
+    f.b.cancel_auto_stop(&rt.id, &nc()).unwrap();
+    let set = f.b.set_auto_stop_if_none(&rt.id, limit, &nc()).unwrap();
+    assert!(set.watchdog.armed);
+    assert_eq!(set.runtime, limit);
+    let error = f.b.set_auto_stop_if_none(&rt.id, limit, &nc()).unwrap_err();
+    assert!(error.is(ErrorKind::HasAutoStop), "{error}");
+}
+
 #[test]
 fn staged_plugin_copies_do_not_outlive_their_preview() {
     let mut f = fixture();

@@ -550,6 +550,10 @@ pub(super) const MESSAGES: Messages = &[
         ERR_EXTENSION_NOT_DUE,
         "연장되지 않았습니다. 명령줄에서는 남은 시간이 한 번 연장하는 시간 이하일 때만 자동 중지를 연장할 수 있습니다. 지금 시간을 늘리려면 런타임의 [연장]을 사용하십시오.",
     ),
+    (
+        ERR_HAS_AUTO_STOP,
+        "설정되지 않았습니다. 이 런타임에는 이미 자동 중지가 있으며, 명령줄에서는 연장으로만 변경할 수 있습니다.",
+    ),
     (ERR_BUSY, "다른 계정 작업이 실행 중입니다."),
     (
         ERR_PROVISION_EXHAUSTED,

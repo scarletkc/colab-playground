@@ -1740,6 +1740,47 @@ fn an_auto_stop_is_set_only_where_there_is_none(cx: &mut TestAppContext) {
     assert_eq!(ended["outcome"]["auto_stop_on_runtime_at"], Value::Null);
 }
 
+/// The listing is read again only after an auto-stop is set, so a second one asked before that
+/// passes the check at the request; core finds the auto-stop and refuses it.
+#[gpui::test]
+fn an_auto_stop_the_listing_does_not_show_yet_still_counts(cx: &mut TestAppContext) {
+    let mut app = TestApp::with(cx, changes_allowed(CHANGES_ALLOWED, MockScenario::demo()));
+    let a100 = runtime_ref(&mut app, "a100-7f3a");
+    app.update(|state, cx| state.cancel_auto_stop(a100, cx));
+    app.settle();
+    let listings = app.mock.runtime_listings();
+    let (_, first) = followed(ask(&mut app, set_auto_stop("a100-7f3a", true)));
+    let ended = run_until_ended(&mut app, &first);
+    assert_eq!(ended["state"], "succeeded", "{ended}");
+    let set = ended["outcome"]["auto_stop_at"]
+        .as_u64()
+        .expect("the new auto-stop");
+    assert_eq!(
+        app.mock.runtime_listings(),
+        listings,
+        "the runtimes are not listed again yet"
+    );
+    assert_eq!(
+        listed_runtime(&mut app, "a100-7f3a")["auto_stop_at"],
+        Value::Null
+    );
+
+    let (asked, second) = followed(ask(&mut app, set_auto_stop("a100-7f3a", true)));
+    assert_eq!(asked["state"], "running", "the old listing lets it through");
+    app.settle();
+    let (ended, _) = followed(ask(&mut app, operation(&second)));
+    assert_eq!(ended["state"], "failed", "{ended}");
+    assert_eq!(ended["error"]["kind"], "has_auto_stop", "{ended}");
+    assert_eq!(ended["outcome"], Value::Null);
+    assert_eq!(
+        listed_runtime(&mut app, "a100-7f3a")["auto_stop_at"],
+        set,
+        "where the first one put it"
+    );
+    let message = app.text(keys::ERR_HAS_AUTO_STOP);
+    assert!(app.toasts().contains(&message), "{:?}", app.toasts());
+}
+
 #[gpui::test]
 fn a_refresh_ends_once_the_runtimes_are_listed_again(cx: &mut TestAppContext) {
     let mut app = TestApp::with(cx, changes_allowed(CHANGES_ALLOWED, MockScenario::demo()));
@@ -1840,6 +1881,25 @@ fn a_refresh_marks_what_it_could_not_fetch(cx: &mut TestAppContext) {
     assert!(
         accounts.iter().all(|account| account["error"].is_object()),
         "as the window marks it: {usage}"
+    );
+
+    // An account whose runtimes could not be listed may have some the round checks.
+    app.set_failures(MockFailures {
+        unlisted_accounts: vec!["lin@example.com".into()],
+        ..MockFailures::default()
+    });
+    let (_, id) = followed(ask(&mut app, refresh(true)));
+    app.settle();
+    assert_eq!(
+        followed(ask(&mut app, operation(&id))).0["state"],
+        "succeeded"
+    );
+    let preview = data(ask(&mut app, refresh(false)));
+    assert_eq!(preview["preview"]["guard_round"], true);
+    assert_eq!(
+        preview["preview"]["guarded"],
+        Value::Null,
+        "not a list that leaves out the runtimes of lin@example.com: {preview}"
     );
 
     app.update(|state, cx| state.request_quit(cx));

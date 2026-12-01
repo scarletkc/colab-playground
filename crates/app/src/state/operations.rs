@@ -318,7 +318,8 @@ struct RefreshPreview<'a> {
     /// tell yet whether it does.
     guard_round: bool,
     /// The runtimes the round checks against their limits, as `sessions` lists them; it stops
-    /// one that crossed a limit. `None` while the runtimes are not listed.
+    /// one that crossed a limit. `None` while the runtimes are not listed, or an account's
+    /// could not be.
     guarded: Option<Vec<RuntimeAnswer<'a>>>,
 }
 
@@ -330,8 +331,8 @@ struct SwitchAccountPreview<'a> {
     /// The forwards the switch closes.
     forwards_closing: Vec<ShownForward<'a>>,
     /// The runtimes on the account switched from, as `sessions` lists them. They keep running
-    /// and billing: those this app started until their auto-stop, the others until they are
-    /// stopped. `None` when that account's runtimes are not known.
+    /// and billing until their auto-stop, or, where there is none, until they are stopped.
+    /// `None` when that account's runtimes are not known.
     runtimes_left_running: Option<Vec<RuntimeAnswer<'a>>>,
 }
 
@@ -1093,8 +1094,11 @@ impl AppState {
     ) -> Result<serde_json::Value, Refusal> {
         let runtime = self.runtime_on_active_account(&args.runtime, args.account.as_deref())?;
         let label = runtime_label(runtime);
-        // Only where there is none: on a runtime that has one, this would move it to a full
-        // runtime limit from now, past what `extend` allows.
+        // Only where there is none, as the card offers it: one that is there moves only by
+        // `extend`, never back to a runtime limit from now, which can cut short time someone
+        // added in the window. From the listing, which can be older than an auto-stop just
+        // set: core checks again with what it reads as it sets, and the operation fails with
+        // `has_auto_stop`.
         if runtime.auto_stop_at.is_some() {
             return Err(Refusal::new(
                 Code::HasAutoStop,
@@ -1168,13 +1172,19 @@ impl AppState {
         // As the fetch decides it when it begins.
         let guard_round = self.has_managed_runtimes();
         if !args.yes {
-            let guarded = self.sessions.runtimes.ready().map(|view| {
-                view.runtimes
-                    .iter()
-                    .filter(|runtime| runtime.managed)
-                    .map(|runtime| self.runtime_answer(runtime))
-                    .collect()
-            });
+            // An account whose runtimes could not be listed may have some the round checks.
+            let guarded = self
+                .sessions
+                .runtimes
+                .ready()
+                .filter(|view| view.errors.is_empty())
+                .map(|view| {
+                    view.runtimes
+                        .iter()
+                        .filter(|runtime| runtime.managed)
+                        .map(|runtime| self.runtime_answer(runtime))
+                        .collect()
+                });
             let preview = RefreshPreview {
                 accounts: accounts
                     .iter()
@@ -1620,12 +1630,22 @@ impl AppState {
     /// whole; or, with neither, a refresh's usage came back and asked for its listing. A refresh
     /// whose usage is back ends once no listing runs or follows: the last one began after its
     /// usage did, so it shows what its cost-guard round left, and the refresh fails when that
-    /// one failed. When none began at all, because what a listing needs (the CLI, a saved
-    /// account) went away meanwhile, it ends too.
+    /// one failed. When none began after it, because what a listing needs (the CLI, a saved
+    /// account) went away meanwhile, the refresh fails too: `sessions` still shows what was
+    /// there before.
     pub(super) fn operations_listed(&mut self, listing: Option<u64>, error: Option<&Error>) {
         if self.ops.is_running(Op::Runtimes) {
             return;
         }
+        let unlisted = || {
+            if self.cli_installed() {
+                Error::new(ErrorKind::NoActiveAccount)
+                    .detail("no account is saved any more, so the runtimes were not listed")
+            } else {
+                Error::new(ErrorKind::NotInstalled)
+                    .detail("the Colab CLI is not set up any more, so the runtimes were not listed")
+            }
+        };
         let ended: Vec<(String, Option<Error>)> = self
             .operations
             .list
@@ -1636,8 +1656,11 @@ impl AppState {
                     listed_after: Some(after),
                     ..
                 } => {
-                    let after_usage = listing.is_some_and(|listing| listing > after);
-                    let error = error.filter(|_| after_usage).cloned();
+                    let error = if listing.is_some_and(|listing| listing > after) {
+                        error.cloned()
+                    } else {
+                        Some(unlisted())
+                    };
                     Some((operation.id.clone(), error))
                 }
                 _ => None,
