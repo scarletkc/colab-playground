@@ -461,8 +461,7 @@ enum Effect {
     Reads,
     /// With `yes`, adds something that bills or lasts: a runtime, time, a forward.
     Adds,
-    /// With `yes`, ends something: a runtime and what is on it, a forward, a start. Asking twice
-    /// ends nothing more.
+    /// With `yes`, ends something: a runtime and what is on it, a forward, a start.
     Ends,
 }
 
