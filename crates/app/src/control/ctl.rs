@@ -20,8 +20,8 @@ use colab_playground_core::{
 
 use super::{
     CancelArgs, CloseForwardArgs, Code, Command, Endpoint, ExtendArgs, ForwardArgs, OperationArgs,
-    OperationState, PROTOCOL_VERSION, Request, Response, StartArgs, StopArgs, endpoint_file,
-    kind_name, owner::ANSWER_TIMEOUT, state_dir,
+    OperationState, PROTOCOL_VERSION, RefreshArgs, Request, Response, SetAutoStopArgs, StartArgs,
+    StopArgs, SwitchAccountArgs, endpoint_file, kind_name, owner::ANSWER_TIMEOUT, state_dir,
 };
 use crate::backend::{BackendError, BackendKind, Build};
 
@@ -38,7 +38,7 @@ const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 const WAIT_POLL: Duration = Duration::from_secs(1);
 
 /// The commands `ctl` offers, in the order its usage lists them.
-const COMMANDS: [&str; 11] = [
+const COMMANDS: [&str; 14] = [
     "status",
     "accounts",
     "sessions",
@@ -48,10 +48,14 @@ const COMMANDS: [&str; 11] = [
     "extend",
     "forward",
     "close-forward",
+    "set-auto-stop",
+    "refresh",
+    "switch-account",
     "operation",
     "cancel",
 ];
-const RUNTIME: &str = "a runtime: its session name or endpoint, as `sessions` lists them";
+const RUNTIME: &str = "a runtime: its session name, its name in the Colab CLI or its endpoint, as `sessions` lists them";
+const ACCOUNT: &str = "an account: its email or id, as `accounts` lists them";
 const LOCAL_PORT: &str = "the port on this computer that the forward listens on";
 const OPERATION_ID: &str = "the operation's id, as the command that began it answered";
 const NAME_RULE: &str =
@@ -120,13 +124,23 @@ impl fmt::Display for CtlError {
 impl std::error::Error for CtlError {}
 
 /// The hardware `--hardware` takes, as the CLI names it (`CPU` for none).
-fn hardware_choices(separator: &str) -> String {
+pub(super) fn hardware_labels() -> impl Iterator<Item = &'static str> {
     Accelerator::ALL
+        .into_iter()
         .map(|accelerator| match accelerator {
             Accelerator::None => "CPU",
             other => other.as_str(),
         })
-        .join(separator)
+}
+
+/// The commands `ctl` offers, for the test that gives each of them an MCP tool.
+#[cfg(test)]
+pub(super) fn commands() -> &'static [&'static str] {
+    &COMMANDS
+}
+
+fn hardware_choices(separator: &str) -> String {
+    hardware_labels().collect::<Vec<_>>().join(separator)
 }
 
 /// How to call `ctl`, printed with any argument error and for `--help`.
@@ -147,13 +161,17 @@ pub fn usage() -> String {
   forward <runtime> [--port <port>] [--local-port <port>] [--health <path>]
           [--account <email>] [--yes]
   close-forward <local-port> [--yes]
+  set-auto-stop <runtime> [--account <email>] [--yes]
+  refresh [--yes]
+  switch-account <account> [--yes]
   operation <id> [--wait <seconds>]
   cancel <id> [--yes]
 Prints the running Colab Playground's answer as one line of JSON. It must allow control from
 the command line (Settings); the commands that take --yes need it to allow changes too, and
 without --yes they change nothing and answer with what they would do. <runtime> is a session
-name or endpoint as `sessions` lists them. A change answers with an operation <id>; a wait
-that runs out leaves the operation running."
+name, a name in the Colab CLI or an endpoint as `sessions` lists them (after --, for a name that
+starts with -), <account> an email or id as `accounts` lists them.
+A change answers with an operation <id>; a wait that runs out leaves the operation running."
     )
 }
 
@@ -169,6 +187,64 @@ fn port(flag: &'static str, value: &str, expected: &str) -> Result<u16, CtlError
             value: value.to_owned(),
             expected: expected.to_owned(),
         })
+}
+
+// The checks of one value, shared with the arguments of the MCP tools (`flag` names the value in
+// the error), so both refuse what the other refuses.
+
+pub(super) fn check_hardware(flag: &'static str, value: &str) -> Result<Accelerator, CtlError> {
+    Accelerator::from_label(value).ok_or_else(|| CtlError::InvalidValue {
+        flag,
+        value: value.to_owned(),
+        expected: format!("one of {}", hardware_choices(", ")),
+    })
+}
+
+pub(super) fn check_name(flag: &'static str, value: &str) -> Result<(), CtlError> {
+    validate_session_name(value).map_err(|_| CtlError::InvalidValue {
+        flag,
+        value: value.to_owned(),
+        expected: NAME_RULE.to_owned(),
+    })
+}
+
+pub(super) fn check_seconds(flag: &'static str, value: &str) -> Result<Duration, CtlError> {
+    value
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .and_then(|secs| Duration::try_from_secs_f64(secs).ok())
+        .ok_or_else(|| CtlError::InvalidValue {
+            flag,
+            value: value.to_owned(),
+            expected: "a number of seconds".to_owned(),
+        })
+}
+
+/// A port on the runtime, where 8080 is Colab's own.
+pub(super) fn check_runtime_port(flag: &'static str, value: &str) -> Result<u16, CtlError> {
+    let expected = format!("{PORT_RULE} other than {RESERVED_VM_PORT}, which Colab keeps");
+    match port(flag, value, &expected)? {
+        RESERVED_VM_PORT => Err(CtlError::InvalidValue {
+            flag,
+            value: value.to_owned(),
+            expected,
+        }),
+        port => Ok(port),
+    }
+}
+
+/// A port on this computer.
+pub(super) fn check_port(flag: &'static str, value: &str) -> Result<u16, CtlError> {
+    port(flag, value, PORT_RULE)
+}
+
+pub(super) fn check_health(flag: &'static str, value: &str) -> Result<(), CtlError> {
+    validate_health_path(value).map_err(|_| CtlError::InvalidValue {
+        flag,
+        value: value.to_owned(),
+        expected: HEALTH_RULE.to_owned(),
+    })
 }
 
 /// The value of `flag`: after `=`, or the next argument unless that is a flag too.
@@ -244,6 +320,11 @@ pub fn parse_args<S: AsRef<str>>(
                 health = Some(value_of("--health", inline, &mut rest)?);
                 given.push("--health");
             }
+            ("--", None) => {
+                // A name from the Colab CLI can start with `-`: after `--`, nothing is a flag.
+                words.extend(rest.by_ref());
+                break;
+            }
             _ if arg.starts_with('-') => return Err(CtlError::UnknownArgument(arg.to_owned())),
             _ => words.push(arg),
         }
@@ -259,12 +340,14 @@ pub fn parse_args<S: AsRef<str>>(
     };
     let (takes, target): (&[&str], Option<&'static str>) = match command {
         Some("start") => (&["--yes", "--hardware", "--name"], None),
-        Some("stop" | "extend") => (&["--yes", "--account"], Some(RUNTIME)),
+        Some("stop" | "extend" | "set-auto-stop") => (&["--yes", "--account"], Some(RUNTIME)),
         Some("forward") => (
             &["--yes", "--account", "--port", "--local-port", "--health"],
             Some(RUNTIME),
         ),
         Some("close-forward") => (&["--yes"], Some(LOCAL_PORT)),
+        Some("refresh") => (&["--yes"], None),
+        Some("switch-account") => (&["--yes"], Some(ACCOUNT)),
         Some("operation") => (&["--wait"], Some(OPERATION_ID)),
         Some("cancel") => (&["--yes"], Some(OPERATION_ID)),
         _ => (&[], None),
@@ -282,60 +365,22 @@ pub fn parse_args<S: AsRef<str>>(
         }
     }
     let accelerator = hardware
-        .map(|value| {
-            Accelerator::from_label(value).ok_or_else(|| CtlError::InvalidValue {
-                flag: "--hardware",
-                value: value.to_owned(),
-                expected: format!("one of {}", hardware_choices(", ")),
-            })
-        })
+        .map(|value| check_hardware("--hardware", value))
         .transpose()?;
-    if let Some(value) = name
-        && validate_session_name(value).is_err()
-    {
-        return Err(CtlError::InvalidValue {
-            flag: "--name",
-            value: value.to_owned(),
-            expected: NAME_RULE.to_owned(),
-        });
+    if let Some(value) = name {
+        check_name("--name", value)?;
     }
     let wait = wait
-        .map(|value| {
-            value
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .and_then(|secs| Duration::try_from_secs_f64(secs).ok())
-                .ok_or_else(|| CtlError::InvalidValue {
-                    flag: "--wait",
-                    value: value.to_owned(),
-                    expected: "a number of seconds".to_owned(),
-                })
-        })
+        .map(|value| check_seconds("--wait", value))
         .transpose()?;
-    // The runtime's port 8080 is Colab's own.
-    let on_runtime = format!("{PORT_RULE} other than {RESERVED_VM_PORT}, which Colab keeps");
     let remote_port = remote_port
-        .map(|value| match port("--port", value, &on_runtime)? {
-            RESERVED_VM_PORT => Err(CtlError::InvalidValue {
-                flag: "--port",
-                value: value.to_owned(),
-                expected: on_runtime.clone(),
-            }),
-            port => Ok(port),
-        })
+        .map(|value| check_runtime_port("--port", value))
         .transpose()?;
     let local_port = local_port
-        .map(|value| port("--local-port", value, PORT_RULE))
+        .map(|value| check_port("--local-port", value))
         .transpose()?;
-    if let Some(path) = health
-        && validate_health_path(path).is_err()
-    {
-        return Err(CtlError::InvalidValue {
-            flag: "--health",
-            value: path.to_owned(),
-            expected: HEALTH_RULE.to_owned(),
-        });
+    if let Some(path) = health {
+        check_health("--health", path)?;
     }
     if help {
         return Ok(None);
@@ -378,6 +423,16 @@ pub fn parse_args<S: AsRef<str>>(
             local_port: port("close-forward", &local, PORT_RULE)?,
             yes,
         }),
+        ("set-auto-stop", Some(runtime)) => Command::SetAutoStop(SetAutoStopArgs {
+            runtime,
+            account: account.map(str::to_owned),
+            yes,
+        }),
+        ("refresh", _) => Command::Refresh(RefreshArgs { yes }),
+        ("switch-account", Some(wanted)) => Command::SwitchAccount(SwitchAccountArgs {
+            account: wanted,
+            yes,
+        }),
         ("operation", Some(id)) => Command::Operation(OperationArgs { id }),
         ("cancel", Some(id)) => Command::Cancel(CancelArgs { id, yes }),
         (read, _) => Command::READ
@@ -403,9 +458,9 @@ pub struct Outcome {
 }
 
 /// Exit code of a request the owner (or the lack of one) refused.
-const FAILED: i32 = 1;
+pub(super) const FAILED: i32 = 1;
 /// Exit code of a command line that was not checked out, as for the app itself.
-const MISUSED: i32 = 2;
+pub(super) const MISUSED: i32 = 2;
 
 /// Runs `ctl` with `args` (after `ctl`). `backend_env` and `config_override` are the values of
 /// `COLAB_PLAYGROUND_BACKEND` and `COLAB_PLAYGROUND_CONFIG_DIR`.
@@ -432,27 +487,40 @@ pub fn run<S: AsRef<str>>(
             };
         }
     };
-    let answer = match state_dir(parsed.flavor, config_override) {
-        Some(dir) => {
-            let ask = || request(&dir, parsed.flavor, parsed.command.clone());
-            match parsed.wait {
-                Some(wait) => wait_for(ask, wait, WAIT_POLL, thread::sleep),
-                None => ask(),
-            }
-        }
-        None => Err(Response::failure(
-            Some(parsed.flavor),
-            Code::NotRunning,
-            Some("no folder for this backend's state was found".to_owned()),
-        )),
-    };
-    let answer = answer.unwrap_or_else(|failure| serde_json::to_value(failure).unwrap_or_default());
+    let dir = state_dir(parsed.flavor, config_override);
+    let answer = ask(dir.as_deref(), parsed.flavor, &parsed.command, parsed.wait);
     let ok = answer.get("ok") == Some(&serde_json::Value::Bool(true));
     Outcome {
         stdout: line(&answer),
         stderr: None,
         code: if ok { 0 } else { FAILED },
     }
+}
+
+/// Asks the owner of `dir`'s state on `flavor` (`None`: no folder holds it) and, given `wait`,
+/// follows the operation in the answer for that long. Returns what `ctl` prints: a JSON object
+/// with `ok` and `backend`, a refusal included.
+pub(super) fn ask(
+    dir: Option<&Path>,
+    flavor: Flavor,
+    command: &Command,
+    wait: Option<Duration>,
+) -> serde_json::Value {
+    let answer = match dir {
+        Some(dir) => {
+            let ask = || request(dir, flavor, command.clone());
+            match wait {
+                Some(wait) => wait_for(ask, wait, WAIT_POLL, thread::sleep),
+                None => ask(),
+            }
+        }
+        None => Err(Response::failure(
+            Some(flavor),
+            Code::NotRunning,
+            Some("no folder for this backend's state was found".to_owned()),
+        )),
+    };
+    answer.unwrap_or_else(|failure| serde_json::to_value(failure).unwrap_or_default())
 }
 
 fn line(value: &serde_json::Value) -> String {
@@ -589,7 +657,7 @@ mod tests {
         backend::{BackendError, Build},
         control::{
             CancelArgs, CloseForwardArgs, Code, Command, ExtendArgs, ForwardArgs, OperationArgs,
-            Response, StartArgs, StopArgs, listen,
+            RefreshArgs, Response, SetAutoStopArgs, StartArgs, StopArgs, SwitchAccountArgs, listen,
         },
     };
 
@@ -755,6 +823,27 @@ mod tests {
                 yes: true,
             })
         );
+        // A name the Colab CLI took can start with `-`; after `--`, not even `--real` is a flag.
+        assert_eq!(
+            command(&["stop", "--yes", "--", "-train"]),
+            Command::Stop(StopArgs {
+                runtime: "-train".into(),
+                account: None,
+                yes: true,
+            })
+        );
+        assert_eq!(
+            parse_args(&["stop", "--", "--real"], None, DEBUG),
+            Ok(Some(CtlArgs {
+                command: Command::Stop(StopArgs {
+                    runtime: "--real".into(),
+                    account: None,
+                    yes: false,
+                }),
+                flavor: Flavor::Mock,
+                wait: None,
+            }))
+        );
         assert_eq!(
             command(&["cancel", "1a2b3c4d-1"]),
             Command::Cancel(CancelArgs {
@@ -917,6 +1006,65 @@ mod tests {
             "a port of this computer belongs to no account"
         );
         for command in ["extend", "forward", "close-forward"] {
+            assert!(
+                matches!(parsed(&[command, "--yes"]), Err(CtlError::MissingTarget { command: c, .. }) if c == command),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn refreshing_switching_and_setting_an_auto_stop_take_their_own_arguments() {
+        assert_eq!(
+            command(&["refresh"]),
+            Command::Refresh(RefreshArgs { yes: false }),
+            "a preview of what a refresh fetches and checks"
+        );
+        assert_eq!(
+            command(&["refresh", "--yes"]),
+            Command::Refresh(RefreshArgs { yes: true })
+        );
+        assert_eq!(
+            command(&["switch-account", "lin@example.com", "--yes"]),
+            Command::SwitchAccount(SwitchAccountArgs {
+                account: "lin@example.com".into(),
+                yes: true,
+            })
+        );
+        assert_eq!(
+            command(&["set-auto-stop", "t4-91c2", "--account=ada@example.com"]),
+            Command::SetAutoStop(SetAutoStopArgs {
+                runtime: "t4-91c2".into(),
+                account: Some("ada@example.com".into()),
+                yes: false,
+            })
+        );
+        assert_eq!(
+            parsed(&["refresh", "lin@example.com"]),
+            Err(CtlError::UnknownArgument("lin@example.com".into())),
+            "a refresh covers every saved account"
+        );
+        assert_eq!(
+            parsed(&["switch-account", "--account", "lin@example.com"]),
+            Err(CtlError::NotForCommand {
+                flag: "--account",
+                command: "switch-account"
+            }),
+            "the account to switch to is the command's own argument"
+        );
+        assert_eq!(
+            parsed(&["set-auto-stop", "t4-91c2", "--in", "600"]),
+            Err(CtlError::UnknownArgument("--in".into())),
+            "the time is the runtime limit, which only the window sets"
+        );
+        assert_eq!(
+            parsed(&["refresh", "--account", "lin@example.com"]),
+            Err(CtlError::NotForCommand {
+                flag: "--account",
+                command: "refresh"
+            })
+        );
+        for command in ["set-auto-stop", "switch-account"] {
             assert!(
                 matches!(parsed(&[command, "--yes"]), Err(CtlError::MissingTarget { command: c, .. }) if c == command),
                 "{command}"

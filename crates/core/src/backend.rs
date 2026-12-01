@@ -19,6 +19,7 @@ use crate::error::{Error, ErrorKind, Result};
 use crate::guard::Decision;
 use crate::hf::HfModel;
 use crate::host::{Line, ProbeReport};
+use crate::outside::CliSession;
 use crate::plugins::{InputValue, PluginInfo, PluginList, PluginPreview, ResolvedEndpoint};
 use crate::provision::{ProvisionEvent, ProvisionOutcome, ProvisionSpec};
 use crate::quant::GgufListing;
@@ -88,6 +89,10 @@ pub struct Runtime {
     pub managed: bool,
     /// Ledger entry (start time, policy, spend, watchdog) when managed.
     pub tracked: Option<TrackedSession>,
+    /// For a runtime this app did not start, its record in the Colab CLI when a user started it
+    /// there.
+    #[serde(default)]
+    pub cli_session: Option<CliSession>,
     /// Estimated burn rate (≈).
     pub estimated_rate_cu_per_hour: Option<f64>,
     /// Estimated spend so far (≈).
@@ -150,6 +155,17 @@ pub(crate) fn extend_if_due(time_left: Duration, by: Duration) -> Result<Duratio
         "{} s left before the auto-stop, more than the {} s an extension adds",
         time_left.as_secs_f64().ceil(),
         by.as_secs()
+    )))
+}
+
+/// The time to the new auto-stop for [`Backend::set_auto_stop_if_none`], or why there is none.
+pub(crate) fn set_if_none(time_left: Duration, runtime: Duration) -> Result<Duration> {
+    if time_left.is_zero() {
+        return Ok(runtime);
+    }
+    Err(Error::new(ErrorKind::HasAutoStop).detail(format!(
+        "{} s left before the auto-stop, which only an extension moves",
+        time_left.as_secs_f64().ceil()
     )))
 }
 
@@ -277,6 +293,12 @@ pub enum PluginRunEvent {
         /// The whole log, a file on the runtime.
         path: String,
     },
+    /// The log and the status text cannot be shown: the run was given secrets, and the
+    /// runtime no longer holds what hides them ([`crate::vm::ENV_SCRUB_REQUIRED`]). Sent once.
+    LogWithheld {
+        /// The whole log, a file on the runtime.
+        path: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -393,7 +415,7 @@ pub trait Backend: Send + Sync {
     /// not running (cancelled, exited, or never started) is started again
     /// the way provisioning starts it, with the new deadline and the
     /// session's tracked idle rule, and the cancel is cleared. The returned
-    /// [`WatchdogInfo`] is also recorded in the ledger.
+    /// watchdog info is also recorded in the ledger.
     ///
     /// If that start fails, the result is what provisioning reports when it
     /// cannot start the watchdog: the call still succeeds, and the returned
@@ -401,6 +423,8 @@ pub trait Backend: Send + Sync {
     /// the runtime. The app-side runtime limit is recorded in either case, so
     /// the guard still stops the runtime at the new time while the app runs;
     /// recording it never makes a runtime bill longer than not recording it.
+    /// The returned [`Extension`] says when that limit was set, so the caller
+    /// knows the new auto-stop without listing again.
     ///
     /// Errors (with nothing recorded) are those of reaching the runtime, e.g.
     /// `AccountNotActive` or `SessionGone`.
@@ -409,7 +433,20 @@ pub trait Backend: Send + Sync {
         target: &RuntimeRef,
         runtime: Duration,
         cancel: &CancelToken,
-    ) -> Result<WatchdogInfo>;
+    ) -> Result<Extension>;
+    /// [`Backend::set_auto_stop`] for a caller that can ask again and again, such as a
+    /// program: refused with [`ErrorKind::HasAutoStop`] while the session has an auto-stop
+    /// still ahead, before anything is changed. An auto-stop that is there moves only by
+    /// [`Backend::extend_session_if_due`], which keeps it within its limit.
+    ///
+    /// The time left is the one [`Backend::extend_session`] reads inside the call, so an
+    /// auto-stop the caller's listing does not show yet counts.
+    fn set_auto_stop_if_none(
+        &self,
+        target: &RuntimeRef,
+        runtime: Duration,
+        cancel: &CancelToken,
+    ) -> Result<Extension>;
     /// Cancels the VM watchdog's deadline (active account only). The watchdog
     /// exits without releasing the runtime; the ledger records it as
     /// cancelled and not armed, and drops the app-side runtime limit.
@@ -444,10 +481,22 @@ pub trait Backend: Send + Sync {
     fn remove_plugin(&self, id: &str) -> Result<()>;
     /// Deletes a folder of the plugins directory that failed to load.
     fn remove_failed_plugin(&self, folder: &str) -> Result<()>;
-    /// Runs a plugin until it reports `ready` (or fails / is cancelled).
+    /// Runs a plugin until it reports `ready` (or fails / is cancelled). Once the script is
+    /// started, the run is recorded on its session ([`TrackedSession::run`]) until it fails or
+    /// is cancelled.
     fn run_plugin(
         &self,
         spec: PluginRunSpec,
+        events: Events<PluginRunEvent>,
+        cancel: &CancelToken,
+    ) -> Result<PluginRunOutcome>;
+    /// Follows the run recorded on `target` again, from the start of its log, as
+    /// [`Backend::run_plugin`] follows it after the start: for a run this app started before it
+    /// was closed (active account only). It ends the way that run would have, the session it
+    /// provisioned stopped where the run would have stopped it.
+    fn reattach_run(
+        &self,
+        target: &RuntimeRef,
         events: Events<PluginRunEvent>,
         cancel: &CancelToken,
     ) -> Result<PluginRunOutcome>;

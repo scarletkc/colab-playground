@@ -105,7 +105,7 @@ pub(super) const MESSAGES: Messages = &[
     (SETTINGS_CONTROL_CHANGES_TITLE, "変更も許可"),
     (
         SETTINGS_CONTROL_CHANGES_DESCRIPTION,
-        "オンにすると、それらのプログラムが使用中のアカウントでランタイムを開始し、その自動停止を延長し、ポートを転送できるほか、保存済みのどのアカウントのランタイムも停止できます。ランタイムは停止するまでコンピューティング ユニットを消費します。既定値と上限はそのまま適用され、変更できるのはこのウィンドウだけです。",
+        "オンにすると、それらのプログラムが使用中のアカウントでランタイムを開始し、その自動停止を延長または設定し、ポートを転送できるほか、保存済みのどのアカウントのランタイムも停止し、使用量を更新し、保存済みのアカウントを切り替えることができます。ランタイムは停止するまでコンピューティング ユニットを消費します。既定値と上限はそのまま適用され、変更できるのはこのウィンドウだけです。",
     ),
     (SETTINGS_CONTROL_PROGRAM_TITLE, "実行するプログラム"),
     (
@@ -143,6 +143,18 @@ pub(super) const MESSAGES: Messages = &[
     (
         CTL_CLOSING_FORWARD_TOAST,
         "コマンド ラインからの指示で localhost:{port} の転送を閉じています",
+    ),
+    (
+        CTL_SETTING_AUTO_STOP_TOAST,
+        "コマンド ラインからの指示で {name} に自動停止を設定しています",
+    ),
+    (
+        CTL_REFRESHING_TOAST,
+        "コマンド ラインからの指示で使用量とランタイムを更新しています",
+    ),
+    (
+        CTL_SWITCHING_TOAST,
+        "コマンド ラインからの指示で {email} に切り替えています",
     ),
     (
         TOAST_OPEN_FOLDER_FAILED_TITLE,
@@ -609,6 +621,10 @@ pub(super) const MESSAGES: Messages = &[
     (
         ERR_EXTENSION_NOT_DUE,
         "延長されませんでした。コマンド ラインから自動停止を延長できるのは、残り時間が 1 回の延長分以下のときだけです。今すぐ延長するには、ランタイムの「延長」を使用してください。",
+    ),
+    (
+        ERR_HAS_AUTO_STOP,
+        "設定されませんでした。このランタイムにはすでに自動停止があり、コマンド ラインからは延長でのみ変更できます。",
     ),
     (ERR_BUSY, "別のアカウント操作を実行中です。"),
     (
@@ -1087,6 +1103,10 @@ pub(super) const MESSAGES: Messages = &[
         RUN_LOG_SKIPPED,
         "ログの一部はここに表示されていません。スクリプトの書き込みがアプリの読み取りより速かったためです。ログ全体はランタイムの {path} にあります。",
     ),
+    (
+        RUN_LOG_WITHHELD,
+        "ここにはログを表示しません。このデプロイに渡した秘密の値をランタイムが把握しておらず、隠せないためです。ログ全体はランタイムの {path} にあります。",
+    ),
     (RUN_OUTPUTS, "詳細"),
     (RUN_READY, "準備ができました。アドレスは下にあります。"),
     (RUN_FAILED, "デプロイに失敗しました"),
@@ -1118,6 +1138,10 @@ pub(super) const MESSAGES: Messages = &[
         "キャンセルするとスクリプトは停止しますが、セッションは実行を続けます。",
     ),
     (RUN_READY_TOAST, "「{name}」の準備ができました"),
+    (
+        RUN_REATTACHED_TOAST,
+        "{session} に再接続しました：「{name}」",
+    ),
     (RUN_BANNER_RUNNING, "「{name}」を実行しています。"),
     (RUN_BANNER_READY, "「{name}」の準備ができました。"),
     (RUN_BANNER_FAILED, "「{name}」は失敗しました。"),

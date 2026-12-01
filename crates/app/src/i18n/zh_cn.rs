@@ -87,7 +87,7 @@ pub(super) const MESSAGES: Messages = &[
     (SETTINGS_CONTROL_CHANGES_TITLE, "同时允许更改"),
     (
         SETTINGS_CONTROL_CHANGES_DESCRIPTION,
-        "开启后，这些程序可以在当前账号上启动运行时、延长其自动停止时间、转发其端口，也可以停止任何已保存账号上的运行时。运行时在停止前会一直消耗计算单元。你的默认值和限制依然适用，且只能在此窗口中更改。",
+        "开启后，这些程序可以在当前账号上启动运行时、延长或设置其自动停止时间、转发其端口，停止任何已保存账号上的运行时，刷新用量，并在已保存的账号之间切换。运行时在停止前会一直消耗计算单元。你的默认值和限制依然适用，且只能在此窗口中更改。",
     ),
     (SETTINGS_CONTROL_PROGRAM_TITLE, "要运行的程序"),
     (
@@ -117,6 +117,12 @@ pub(super) const MESSAGES: Messages = &[
         CTL_CLOSING_FORWARD_TOAST,
         "正在按命令行的请求关闭 localhost:{port} 上的转发",
     ),
+    (
+        CTL_SETTING_AUTO_STOP_TOAST,
+        "正在按命令行的请求为 {name} 设置自动停止",
+    ),
+    (CTL_REFRESHING_TOAST, "正在按命令行的请求刷新用量和运行时"),
+    (CTL_SWITCHING_TOAST, "正在按命令行的请求切换到 {email}"),
     (TOAST_OPEN_FOLDER_FAILED_TITLE, "无法打开文件夹"),
     (TOAST_SAVE_FAILED_TITLE, "无法保存设置"),
     (TOAST_SETTINGS_RESET_TITLE, "设置已重置"),
@@ -462,6 +468,10 @@ pub(super) const MESSAGES: Messages = &[
     (
         ERR_EXTENSION_NOT_DUE,
         "未延长：只有剩余时间不超过一次延长所加的时长时，命令行才能延长自动停止。如需现在加时，请使用运行时上的“延长”。",
+    ),
+    (
+        ERR_HAS_AUTO_STOP,
+        "未设置：这个运行时已经有自动停止，命令行只能通过延长来移动它。",
     ),
     (ERR_BUSY, "另一个账号任务正在进行。"),
     (
@@ -850,6 +860,10 @@ pub(super) const MESSAGES: Messages = &[
         RUN_LOG_SKIPPED,
         "部分日志未在此显示：脚本写入的速度超过了应用读取的速度。完整日志位于运行时上的 {path}。",
     ),
+    (
+        RUN_LOG_WITHHELD,
+        "此处不显示日志：运行时已不再知道这次部署收到的保密信息，无法将其隐藏。完整日志位于运行时上的 {path}。",
+    ),
     (RUN_OUTPUTS, "详情"),
     (RUN_READY, "已就绪，访问地址见下方。"),
     (RUN_FAILED, "部署失败"),
@@ -869,6 +883,7 @@ pub(super) const MESSAGES: Messages = &[
         "取消只会停止脚本，会话会继续运行。",
     ),
     (RUN_READY_TOAST, "{name} 已就绪"),
+    (RUN_REATTACHED_TOAST, "已重新连接到 {session}：{name}"),
     (RUN_BANNER_RUNNING, "正在部署 {name}。"),
     (RUN_BANNER_READY, "{name} 已就绪。"),
     (RUN_BANNER_FAILED, "{name} 失败了。"),

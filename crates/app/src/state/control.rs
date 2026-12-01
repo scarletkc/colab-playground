@@ -296,6 +296,9 @@ impl AppState {
             Command::Extend(args) => self.control_extend(args, cx),
             Command::Forward(args) => self.control_forward(args, cx),
             Command::CloseForward(args) => self.control_close_forward(args, cx),
+            Command::SetAutoStop(args) => self.control_set_auto_stop(args, cx),
+            Command::Refresh(args) => self.control_refresh(args, cx),
+            Command::SwitchAccount(args) => self.control_switch_account(args, cx),
             Command::Cancel(args) => self.control_cancel(args, cx),
             Command::Activate => Ok(serde_json::json!({})),
         };
@@ -427,7 +430,12 @@ impl AppState {
             vram_mib: tracked.and_then(|t| t.vram_mib),
             high_mem: runtime.high_mem,
             region: runtime.region.as_deref(),
-            started_at: tracked.map(|t| t.started_at()),
+            started_at: tracked.map(|t| t.started_at()).or_else(|| {
+                runtime
+                    .cli_session
+                    .as_ref()
+                    .and_then(|session| session.created_at)
+            }),
             estimated_rate_cu_per_hour: runtime.estimated_rate_cu_per_hour,
             estimated_spend_cu: runtime.estimated_spend_cu,
             auto_stop_at: runtime.auto_stop_at,
