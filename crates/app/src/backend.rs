@@ -182,6 +182,7 @@ type Inject = fn(&mut MockFailures);
 const SCENARIOS: &[(&str, StartWorld)] = &[
     ("demo", MockScenario::demo),
     ("single", MockScenario::single),
+    ("outside", MockScenario::outside),
     ("signed-out", MockScenario::signed_out),
 ];
 

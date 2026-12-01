@@ -303,7 +303,8 @@ pub enum Code {
     AutoStopChanging,
     /// More time is left before the runtime's auto-stop than an extension adds.
     ExtensionNotDue,
-    /// The runtime has no session name to forward it by (it was opened in the browser).
+    /// The runtime has no session name to forward it by (it was opened in the browser or another
+    /// tool).
     UnnamedRuntime,
     /// Another forward of the app listens on that port of this computer.
     PortInUse,

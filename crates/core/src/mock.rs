@@ -28,6 +28,7 @@ use crate::error::{Error, ErrorKind, Result};
 use crate::guard::{Decision, GuardPolicy, SpendMeter, evaluate};
 use crate::hf::HfModel;
 use crate::host::{Host, Line, ProbeReport, Stream};
+use crate::outside::CliSession;
 use crate::plugins::{
     Capability, Manifest, PluginFailure, PluginInfo, PluginList, PluginOrigin, PluginPreview,
     PluginStore, discard_preview, resolve_endpoints, resolve_inputs,
@@ -179,8 +180,10 @@ pub struct MockAccount {
 pub struct MockRuntime {
     /// Index into [`MockScenario::accounts`].
     pub account: usize,
-    /// Local name (`None` = created in the browser, unmanaged).
+    /// Local name (`None` = created in the browser or with the Colab CLI, unmanaged).
     pub name: Option<String>,
+    /// Its name in the Colab CLI, for an unmanaged runtime a user started there.
+    pub cli_name: Option<String>,
     pub accelerator: Accelerator,
     /// Tracked by the app (ledger entry with the default guard policy).
     pub managed: bool,
@@ -212,26 +215,57 @@ impl MockScenario {
                 MockRuntime {
                     account: 0,
                     name: Some("a100-7f3a".into()),
+                    cli_name: None,
                     accelerator: Accelerator::A100,
                     managed: true,
                 },
                 MockRuntime {
                     account: 0,
                     name: Some("t4-91c2".into()),
+                    cli_name: None,
                     accelerator: Accelerator::T4,
                     managed: true,
                 },
                 MockRuntime {
                     account: 0,
                     name: None,
+                    cli_name: None,
                     accelerator: Accelerator::L4,
                     managed: false,
                 },
                 MockRuntime {
                     account: 1,
                     name: Some("cpu-0b5e".into()),
+                    cli_name: None,
                     accelerator: Accelerator::None,
                     managed: true,
+                },
+            ],
+        }
+    }
+
+    /// One account with two runtimes this app did not start: a T4 a user started with the
+    /// Colab CLI and an L4 opened in the browser.
+    pub fn outside() -> Self {
+        MockScenario {
+            accounts: vec![MockAccount {
+                email: "ada@example.com".into(),
+                balance_cu: 100.0,
+            }],
+            runtimes: vec![
+                MockRuntime {
+                    account: 0,
+                    name: None,
+                    cli_name: Some("finetune".into()),
+                    accelerator: Accelerator::T4,
+                    managed: false,
+                },
+                MockRuntime {
+                    account: 0,
+                    name: None,
+                    cli_name: None,
+                    accelerator: Accelerator::L4,
+                    managed: false,
                 },
             ],
         }
@@ -356,6 +390,8 @@ struct MRuntime {
     region: String,
     /// Its VM watchdog is running (a cancelled one exits).
     watchdog_alive: bool,
+    /// Its record in the Colab CLI, for one a user started there.
+    cli_session: Option<CliSession>,
 }
 
 impl MRuntime {
@@ -778,6 +814,10 @@ impl MockBackend {
                 vram_mib: mock_vram(r.accelerator),
                 region: world.region(),
                 watchdog_alive: watchdog.is_some(),
+                cli_session: r.cli_name.clone().map(|name| CliSession {
+                    name,
+                    created_at: Some(started),
+                }),
             });
             if let (true, Some(name)) = (r.managed, &r.name) {
                 let _ = world.ledger.upsert(TrackedSession {
@@ -856,6 +896,7 @@ impl MockBackend {
             vram_mib: mock_vram(accelerator),
             region,
             watchdog_alive: false,
+            cli_session: None,
         });
         endpoint
     }
@@ -1095,6 +1136,7 @@ impl ProvisionOps for MockOps<'_> {
             vram_mib: vram,
             region,
             watchdog_alive: false,
+            cli_session: None,
         });
         Ok(())
     }
@@ -1644,6 +1686,8 @@ impl Backend for MockBackend {
                 estimated_rate_cu_per_hour: rate.filter(|_| tracked.is_some()),
                 estimated_spend_cu: tracked.as_ref().and_then(|t| t.spend.spend()),
                 auto_stop_at: tracked.as_ref().and_then(|t| t.auto_stop_at()),
+                // As the real backend: looked up only for runtimes without a session name.
+                cli_session: r.name.is_none().then(|| r.cli_session.clone()).flatten(),
                 tunnels: w
                     .tunnels
                     .values()

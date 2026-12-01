@@ -956,9 +956,10 @@ impl AppState {
         let Some(session) = runtime.id.name.clone() else {
             return Err(Refusal::new(
                 Code::UnnamedRuntime,
+                // The label can be a name from the Colab CLI, which this app cannot reach it by.
                 format!(
-                    "{label} was opened in the browser or another tool and has no session name, \
-                     which a forward needs"
+                    "{label} was opened in the browser or another tool; a forward needs a runtime \
+                     this app started"
                 ),
             ));
         };

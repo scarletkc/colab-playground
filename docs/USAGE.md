@@ -128,7 +128,8 @@ cargo run -p colab-playground -- --mock-scenario signed-out --mock-fail cli-miss
 
 - `--mock-scenario demo` (default): two accounts; on the active one an A100 session, a T4 session
   and a runtime "opened in the browser"; one runtime on the second account.
-  `single`: one account, nothing running. `signed-out`: first run, no account.
+  `single`: one account, nothing running. `outside`: one account with a runtime started with the
+  Colab CLI and one opened in the browser. `signed-out`: first run, no account.
 - `--mock-fail a,b,…` injects failures: `cli-missing`, `install-fails`, `install-off-path` (the
   install succeeds but `colab` is still not found, as when it lands in a folder outside `PATH`;
   add `cli-missing`), `keyring`, `usage-fails`,
@@ -266,7 +267,7 @@ nothing on its own: it never starts the app, signs in or runs `colab`.
 | `not_managed` | `set-auto-stop` named a runtime this app did not start (opened in the browser or another tool), which has no watchdog of the app's to put an auto-stop on. |
 | `auto_stop_changing` | That runtime's auto-stop is being extended, set or cancelled already. |
 | `extension_not_due` | `extend` named a runtime with more time left before its auto-stop than one extension adds; ask again once that much or less is left. Right after an extension it can come as a failed operation instead. |
-| `unnamed_runtime` | `forward` named a runtime opened in the browser, which has no session name to reach it by. |
+| `unnamed_runtime` | `forward` named a runtime opened in the browser or another tool, which has no session name to reach it by. |
 | `port_in_use` | Another forward of the app listens on that port of this computer. |
 | `already_forwarding` | That port of that runtime is being forwarded already. |
 | `no_such_forward`, `ambiguous_forward` | `close-forward` named a port that no forward listens on, or one that more than one forward is listed on (close those in the window). |
@@ -305,9 +306,12 @@ What the answers hold:
   `guard_error` (the last cost-guard round failed); `ended` (runtimes that ended while the app
   watched, newest first, with `reason` `user` (stopped in the window), `command_line` (by
   `ctl stop`), `guard` with its `concern`, or `vanished`). Each
-  runtime has `id` (`account`, `endpoint`, `name`: `null` for one opened in the browser), `label`,
-  `account_email`, `on_active_account`, `managed` (started by this app), `accelerator`,
-  `hardware`, `gpu`, `vram_mib`, `high_mem`, `region`, `started_at`,
+  runtime has `id` (`account`, `endpoint`, `name`: `null` for one opened in the browser or started
+  with the Colab CLI), `label` (the name the window shows it by: for one started with the Colab
+  CLI, its name there, which commands do not take), `account_email`, `on_active_account`,
+  `managed` (started by this app), `accelerator`, `hardware`, `gpu`, `vram_mib`, `high_mem`,
+  `region`, `started_at` (for one started with the Colab CLI, when the CLI had it ready; `null`
+  for one opened in the browser),
   `estimated_rate_cu_per_hour`, `estimated_spend_cu` (estimates, `≈` in the window),
   `auto_stop_at` (the earliest stop the app or the runtime will make),
   `auto_stop_on_runtime_at` (when the runtime stops itself, also with the app closed; `null`
@@ -349,10 +353,10 @@ Changing things:
   the start is checked again as it begins).
 - **`stop <runtime>`** stops a runtime on any saved account and ends its billing. `<runtime>` is a
   session name or an endpoint (`id.name` or `id.endpoint` in `sessions`); a runtime opened in the
-  browser has no name, so its endpoint names it. `--account` with an email or account id keeps to
-  one account, for a name that two accounts have. The preview holds `runtime` (as in `sessions`)
-  and `ends`: `billing` and `files` (everything on the runtime is wiped), and `port_forwards` when
-  it has any.
+  browser or another tool has no session name, so its endpoint names it. `--account` with an email
+  or account id keeps to one account, for a name that two accounts have. The preview holds
+  `runtime` (as in `sessions`) and `ends`: `billing` and `files` (everything on the runtime is
+  wiped), and `port_forwards` when it has any.
 - **`extend <runtime>`** moves the auto-stop of a runtime on the active account later by what the
   window's "Extend by …" adds: the runtime limit in Settings → Defaults, or two hours without one.
   No option chooses another amount, and the other limits (spending cap, balance floor, idle stop)
@@ -370,11 +374,11 @@ Changing things:
   the window's "Forward a port" does. `--port` is the port on the runtime (8000 when left out, as
   in the dialog; never 8080, which Colab keeps), `--local-port` the port on this computer (the
   same number when left out), and `--health` a path the app checks through the forward. A runtime
-  opened in the browser has no session name and cannot be forwarded. The preview holds `runtime`
-  and `forward` (`session`, `remote_port`, `local_port`, `health_path`, `url`). The operation ends
-  once the forward is up (`succeeded`), when it fails first (`failed`, with the forward's error,
-  such as `ssh_busy` or `port_in_use`), or when it is closed or its runtime stops before that
-  (`cancelled`). After that, `sessions` shows how the forward is doing.
+  opened in the browser or another tool has no session name and cannot be forwarded. The preview
+  holds `runtime` and `forward` (`session`, `remote_port`, `local_port`, `health_path`, `url`).
+  The operation ends once the forward is up (`succeeded`), when it fails first (`failed`, with the
+  forward's error, such as `ssh_busy` or `port_in_use`), or when it is closed or its runtime stops
+  before that (`cancelled`). After that, `sessions` shows how the forward is doing.
 - **`close-forward <local-port>`** closes the forward that listens on that port of this computer,
   or clears one there that failed, as its close button in the window does. Its runtime keeps running and
   billing: the preview holds `forward` (as in `sessions`, with its `url`) and `stops_billing`,
