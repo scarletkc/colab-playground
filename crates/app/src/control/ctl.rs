@@ -382,6 +382,12 @@ pub fn parse_args<S: AsRef<str>>(
             Some((flag, value)) if flag.starts_with("--") => (flag, Some(value)),
             _ => (arg, None),
         };
+        // Stores a flag's value and counts the flag as given, for the check against the command.
+        let mut value = |flag: &'static str, slot: &mut Option<_>| {
+            *slot = Some(value_of(flag, inline, &mut rest)?);
+            given.push(flag);
+            Ok::<_, CtlError>(())
+        };
         match (flag, inline) {
             ("--mock", None) => backends.push("--mock"),
             ("--real", None) => backends.push("--real"),
@@ -390,42 +396,15 @@ pub fn parse_args<S: AsRef<str>>(
                 yes = true;
                 given.push("--yes");
             }
-            ("--hardware", _) => {
-                hardware = Some(value_of("--hardware", inline, &mut rest)?);
-                given.push("--hardware");
-            }
-            ("--name", _) => {
-                name = Some(value_of("--name", inline, &mut rest)?);
-                given.push("--name");
-            }
-            ("--account", _) => {
-                account = Some(value_of("--account", inline, &mut rest)?);
-                given.push("--account");
-            }
-            ("--wait", _) => {
-                wait = Some(value_of("--wait", inline, &mut rest)?);
-                given.push("--wait");
-            }
-            ("--port", _) => {
-                remote_port = Some(value_of("--port", inline, &mut rest)?);
-                given.push("--port");
-            }
-            ("--local-port", _) => {
-                local_port = Some(value_of("--local-port", inline, &mut rest)?);
-                given.push("--local-port");
-            }
-            ("--health", _) => {
-                health = Some(value_of("--health", inline, &mut rest)?);
-                given.push("--health");
-            }
-            ("--code", _) => {
-                code = Some(value_of("--code", inline, &mut rest)?);
-                given.push("--code");
-            }
-            ("--file", _) => {
-                file = Some(value_of("--file", inline, &mut rest)?);
-                given.push("--file");
-            }
+            ("--hardware", _) => value("--hardware", &mut hardware)?,
+            ("--name", _) => value("--name", &mut name)?,
+            ("--account", _) => value("--account", &mut account)?,
+            ("--wait", _) => value("--wait", &mut wait)?,
+            ("--port", _) => value("--port", &mut remote_port)?,
+            ("--local-port", _) => value("--local-port", &mut local_port)?,
+            ("--health", _) => value("--health", &mut health)?,
+            ("--code", _) => value("--code", &mut code)?,
+            ("--file", _) => value("--file", &mut file)?,
             ("--bash", None) => {
                 bash = true;
                 given.push("--bash");
