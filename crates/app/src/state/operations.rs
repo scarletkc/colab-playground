@@ -958,8 +958,7 @@ impl AppState {
                 Code::UnnamedRuntime,
                 // The label can be a name from the Colab CLI, which this app cannot reach it by.
                 format!(
-                    "{label} was opened in the browser or another tool; a forward needs a runtime \
-                     this app started"
+                    "{label} has no session name this app can reach it by, which a forward needs"
                 ),
             ));
         };

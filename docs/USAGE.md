@@ -294,7 +294,7 @@ nothing on its own: it never starts the app, signs in or runs `colab`.
 | `not_managed` | `set-auto-stop` named a runtime this app did not start (opened in the browser or another tool), which has no watchdog of the app's to put an auto-stop on. |
 | `auto_stop_changing` | That runtime's auto-stop is being extended, set or cancelled already. |
 | `extension_not_due` | `extend` named a runtime with more time left before its auto-stop than one extension adds; ask again once that much or less is left. Right after an extension it can come as a failed operation instead. |
-| `unnamed_runtime` | `forward` named a runtime opened in the browser or another tool, which has no session name to reach it by. |
+| `unnamed_runtime` | `forward` named a runtime without a session name to reach it by, such as one opened in the browser. |
 | `port_in_use` | Another forward of the app listens on that port of this computer. |
 | `already_forwarding` | That port of that runtime is being forwarded already. |
 | `no_such_forward`, `ambiguous_forward` | `close-forward` named a port that no forward listens on, or one that more than one forward is listed on (close those in the window). |
@@ -404,7 +404,7 @@ Changing things:
   the window's "Forward a port" does. `--port` is the port on the runtime (8000 when left out, as
   in the dialog; never 8080, which Colab keeps), `--local-port` the port on this computer (the
   same number when left out), and `--health` a path the app checks through the forward. A runtime
-  opened in the browser or another tool has no session name and cannot be forwarded. The preview
+  without a session name, such as one opened in the browser, cannot be forwarded. The preview
   holds `runtime` and `forward` (`session`, `remote_port`, `local_port`, `health_path`, `url`).
   The operation ends once the forward is up (`succeeded`), when it fails first (`failed`, with the
   forward's error, such as `ssh_busy` or `port_in_use`), or when it is closed or its runtime stops
