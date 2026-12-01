@@ -23,5 +23,6 @@ mod quit;
 mod sessions;
 mod settings_page;
 mod titlebar;
+mod tray;
 mod updates;
 mod usage;

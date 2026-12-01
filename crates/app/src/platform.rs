@@ -197,6 +197,14 @@ pub fn uses_wsl() -> bool {
     environment_kind() == EnvironmentKind::Wsl
 }
 
+/// The tray icon's picture where the system draws a PNG: the drawing nearest the size it shows
+/// at. Windows shows tray icons at 16 to 32 pixels; Ely draws Linux's at 64. macOS shows an SF
+/// Symbol instead.
+#[cfg(windows)]
+pub const TRAY_PNG: &[u8] = include_bytes!("../../../assets/icon/png/icon-32.png");
+#[cfg(not(windows))]
+pub const TRAY_PNG: &[u8] = include_bytes!("../../../assets/icon/png/icon-64.png");
+
 /// Microsoft's guide to installing WSL, offered when it is missing.
 pub const WSL_INSTALL_URL: &str = "https://learn.microsoft.com/windows/wsl/install";
 
@@ -391,8 +399,8 @@ pub fn quit_bindings() -> Vec<gpui::KeyBinding> {
 }
 
 /// macOS has no Cmd+Q without an app menu (gpui builds the menu bar only from `set_menus`),
-/// so bind it and install the minimal menu there. Windows and Linux quit by closing the
-/// window, which the close check already covers.
+/// so bind it and install the minimal menu there. Windows and Linux quit from the tray icon's
+/// menu or by closing the window, which the close check covers.
 pub fn install_quit(cx: &mut App) {
     #[cfg(target_os = "macos")]
     {

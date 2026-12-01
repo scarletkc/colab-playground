@@ -1,57 +1,81 @@
 use anyhow::Context as _;
 use ely_gpui_component::Assets;
 use gpui::{
-    App, AppContext, Bounds, Entity, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions,
+    App, AppContext, Bounds, Entity, QuitMode, TitlebarOptions, WindowBounds, WindowHandle,
+    WindowOptions,
 };
 
 use crate::{
     control,
     i18n::{keys, tr},
     platform,
-    state::{AppState, StateOptions},
+    state::{AppState, StateOptions, WindowPlace},
+    tray,
     ui::{
         metrics::{WINDOW_MIN_SIZE, WINDOW_SIZE},
         root::RootView,
     },
 };
 
-/// Runs the app until its last window closes. `control` answers `colab-playground ctl` and a
-/// second launch once the window is up.
+/// Runs the app until it quits: after the user decides to, or when its last window closes
+/// other than into the tray. `control` answers `colab-playground ctl` and a second launch once
+/// the window is up.
 pub fn run(options: StateOptions, control: Option<control::Service>) {
-    gpui_platform::application()
+    // The app decides when it quits: a window closed into the tray leaves it running.
+    let application = gpui_platform::application()
         .with_assets(Assets)
-        .run(move |cx: &mut App| {
-            if let Err(error) = ely_gpui_component::init(cx) {
-                log::error!("app: Ely failed to start: {error:#}");
+        .with_quit_mode(QuitMode::Explicit);
+    // macOS: a click on the Dock icon, or opening the app again from Finder.
+    application.on_reopen(show_main_window);
+    application.run(move |cx: &mut App| {
+        if let Err(error) = ely_gpui_component::init(cx) {
+            log::error!("app: Ely failed to start: {error:#}");
+            cx.quit();
+            return;
+        }
+        let state = AppState::init(options, cx);
+        if let Err(error) = open_main_window(state.clone(), None, cx) {
+            log::error!("app: {error:#}");
+            cx.quit();
+            return;
+        }
+        if let Some(service) = control {
+            control::serve(service, state.clone(), cx);
+        }
+        tray::install(&state, cx);
+        cx.on_window_closed(|cx, _| {
+            let hidden =
+                AppState::try_global(cx).is_some_and(|state| state.read(cx).window_hidden());
+            if cx.windows().is_empty() && !hidden {
                 cx.quit();
-                return;
             }
-            let state = AppState::init(options, cx);
-            if let Err(error) = open_main_window(state.clone(), cx) {
-                log::error!("app: {error:#}");
-                cx.quit();
-                return;
+        })
+        .detach();
+        cx.observe(&state, |state, cx| {
+            if state.update(cx, |state, _| state.take_show_request()) {
+                show_main_window(cx);
             }
-            if let Some(service) = control {
-                control::serve(service, state, cx);
-            }
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
-            cx.activate(true);
-        });
+        })
+        .detach();
+        cx.activate(true);
+    });
 }
 
-/// Options for the main window: centred, with a minimum size, and no OS title bar (the title
-/// is still set for the taskbar and window switcher; the app draws its own strip, see
-/// `ui::titlebar`). Decorations, background and traffic lights per OS come from `platform`.
-pub fn window_options(cx: &App) -> WindowOptions {
-    let bounds = Bounds::centered(None, WINDOW_SIZE, cx);
+/// Options for the main window: centred at its default size, or where it was when it closed
+/// into the tray, with a minimum size, and no OS title bar (the title is still set for the
+/// taskbar and window switcher; the app draws its own strip, see `ui::titlebar`). Decorations,
+/// background and traffic lights per OS come from `platform`.
+pub fn window_options(place: Option<WindowPlace>, cx: &App) -> WindowOptions {
+    let (window_bounds, display_id) = match place {
+        Some(place) => (place.bounds, place.display),
+        None => (
+            WindowBounds::Windowed(Bounds::centered(None, WINDOW_SIZE, cx)),
+            None,
+        ),
+    };
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(window_bounds),
+        display_id,
         window_min_size: Some(WINDOW_MIN_SIZE),
         titlebar: Some(TitlebarOptions {
             title: Some(tr(cx, keys::APP_NAME)),
@@ -67,12 +91,37 @@ pub fn window_options(cx: &App) -> WindowOptions {
 
 pub fn open_main_window(
     state: Entity<AppState>,
+    place: Option<WindowPlace>,
     cx: &mut App,
 ) -> anyhow::Result<WindowHandle<RootView>> {
-    let options = window_options(cx);
+    let options = window_options(place, cx);
     cx.open_window(options, |window, cx| {
         window.on_next_frame(|_, _| log::info!("app: first frame drawn"));
         cx.new(|cx| RootView::new(state, window, cx))
     })
     .context("the main window failed to open")
+}
+
+/// Brings the main window to the front, opening it again where it was if it closed into the
+/// tray.
+pub fn show_main_window(cx: &mut App) {
+    let Some(state) = AppState::try_global(cx) else {
+        return;
+    };
+    if let Some(place) = state.update(cx, |state, _| state.take_hidden_window()) {
+        log::info!("app: opening the window again");
+        if let Err(error) = open_main_window(state, Some(place), cx) {
+            // Nothing left to show the app in: quitting beats running out of reach.
+            log::error!("app: {error:#}");
+            cx.quit();
+            return;
+        }
+    } else {
+        for window in cx.windows() {
+            if let Err(error) = window.update(cx, |_, window, _| window.activate_window()) {
+                log::warn!("app: could not bring a window forward: {error}");
+            }
+        }
+    }
+    cx.activate(true);
 }

@@ -1,5 +1,6 @@
-//! Settings: language and appearance (live and persisted), the policy defaults for new
-//! runtimes, where the CLI lives, control from the command line, and build information.
+//! Settings: language and appearance (live and persisted), closing into the tray, the policy
+//! defaults for new runtimes, where the CLI lives, control from the command line, and build
+//! information.
 
 use ely_gpui_component::{
     buttons::{Button, ButtonVariant, CopyButton},
@@ -23,7 +24,7 @@ use crate::{
     i18n::{keys, tr, tr_args},
     route::Route,
     settings::LanguagePref,
-    state::{AppState, SettingsFocus, appearance_pref, ely_appearance},
+    state::{AppState, SettingsFocus, TrayStatus, appearance_pref, ely_appearance},
     ui::{Inputs, metrics, overlays::unsupported_reason, tagged},
 };
 
@@ -35,6 +36,7 @@ pub const APPEARANCE_SELECTOR: &str = "settings-appearance";
 pub const FILE_SELECTOR: &str = "settings-file";
 pub const FILE_PATH_SELECTOR: &str = "settings-file-path";
 pub const OPEN_FOLDER_SELECTOR: &str = "settings-file-open";
+pub const TRAY_SELECTOR: &str = "settings-tray";
 
 /// The label of a language choice in the shown language.
 pub fn language_label(pref: LanguagePref, state: &AppState, cx: &App) -> SharedString {
@@ -163,6 +165,27 @@ fn general(state: &AppState, handle: &Entity<AppState>, cx: &App) -> impl IntoEl
                 .description(tr(cx, keys::SETTINGS_APPEARANCE_DESCRIPTION))
                 .control(tagged(APPEARANCE_SELECTOR, appearance)),
         )
+        .row(tray_row(state, handle, cx))
+}
+
+/// Whether closing the window leaves the app running in the tray, and why it quits instead on a
+/// desktop that took no icon.
+fn tray_row(state: &AppState, handle: &Entity<AppState>, cx: &App) -> SettingsRow {
+    let toggle = handle.clone();
+    let description = match state.tray_status() {
+        TrayStatus::Unavailable => keys::SETTINGS_TRAY_UNAVAILABLE,
+        TrayStatus::Absent | TrayStatus::Shown => keys::SETTINGS_TRAY_DESCRIPTION,
+    };
+    SettingsRow::new(tr(cx, keys::SETTINGS_TRAY_TITLE))
+        .description(tr(cx, description))
+        .control(tagged(
+            TRAY_SELECTOR,
+            Switch::new(TRAY_SELECTOR, state.close_to_tray_setting())
+                .name(tr(cx, keys::SETTINGS_TRAY_TITLE))
+                .on_change(move |on, _, cx| {
+                    toggle.update(cx, |state, cx| state.set_close_to_tray(on, cx))
+                }),
+        ))
 }
 
 fn about(state: &AppState, handle: &Entity<AppState>, cx: &App) -> impl IntoElement {

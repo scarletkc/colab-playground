@@ -45,7 +45,7 @@ pub(super) const MESSAGES: Messages = &[
     (SETTINGS_GENERAL_TITLE, "一般"),
     (
         SETTINGS_GENERAL_DESCRIPTION,
-        "Colab Playground 的顯示語言與外觀。",
+        "Colab Playground 的顯示語言與外觀，以及關閉視窗時的行為。",
     ),
     (SETTINGS_LANGUAGE_TITLE, "語言"),
     (
@@ -63,6 +63,16 @@ pub(super) const MESSAGES: Messages = &[
         SETTINGS_APPEARANCE_DESCRIPTION,
         "「跟隨系統」會隨作業系統的淺色或深色模式自動切換。",
     ),
+    (SETTINGS_TRAY_TITLE, "在系統匣中保持執行"),
+    (
+        SETTINGS_TRAY_DESCRIPTION,
+        "關閉視窗後 Colab Playground 仍在執行，圖示留在系統匣（macOS 上為選單列）。連接埠轉送保持開啟，執行階段持續計費。從圖示的選單結束。",
+    ),
+    (
+        SETTINGS_TRAY_UNAVAILABLE,
+        "你的桌面不顯示系統匣圖示，因此關閉視窗會結束程式。桌面有了系統匣後（GNOME 上需要 AppIndicator 擴充功能），請將此項關閉後再開啟。",
+    ),
+    (TRAY_OPEN, "開啟 Colab Playground"),
     (SETTINGS_ABOUT_TITLE, "關於"),
     (
         SETTINGS_ABOUT_DESCRIPTION,

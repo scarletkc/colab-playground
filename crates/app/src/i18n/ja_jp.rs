@@ -55,7 +55,7 @@ pub(super) const MESSAGES: Messages = &[
     (SETTINGS_GENERAL_TITLE, "全般"),
     (
         SETTINGS_GENERAL_DESCRIPTION,
-        "Colab Playground の表示言語と外観。",
+        "Colab Playground の表示言語と外観、およびウィンドウを閉じたときの動作。",
     ),
     (SETTINGS_LANGUAGE_TITLE, "言語"),
     (
@@ -73,6 +73,16 @@ pub(super) const MESSAGES: Messages = &[
         SETTINGS_APPEARANCE_DESCRIPTION,
         "「システム」はオペレーティング システムのライト／ダーク設定に従い、変更されたときも追従します。",
     ),
+    (SETTINGS_TRAY_TITLE, "トレイで実行を続ける"),
+    (
+        SETTINGS_TRAY_DESCRIPTION,
+        "ウィンドウを閉じても Colab Playground は実行を続け、アイコンがシステムトレイ（macOS ではメニューバー）に残ります。ポート転送は開いたままで、ランタイムの課金も続きます。終了はアイコンのメニューから行います。",
+    ),
+    (
+        SETTINGS_TRAY_UNAVAILABLE,
+        "このデスクトップにはトレイアイコンが表示されないため、ウィンドウを閉じると終了します。トレイを使えるようにしたら（GNOME では AppIndicator 拡張機能が必要です）、この設定をいったんオフにしてからオンに戻してください。",
+    ),
+    (TRAY_OPEN, "Colab Playground を開く"),
     (SETTINGS_ABOUT_TITLE, "このアプリについて"),
     (
         SETTINGS_ABOUT_DESCRIPTION,

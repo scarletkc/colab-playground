@@ -47,7 +47,9 @@ from the command line, and nothing changes until they also allow changes.
 - **What stays in the window:** signing in, removing an account, changing the defaults (the
   limits an agent works within), installing or removing a plugin, and updating the app.
 - **Starting without a window:** the app as an owner in the background, for a computer nobody
-  looks at.
+  looks at. The app already keeps running behind its tray icon once its window is closed
+  ([USAGE.md](USAGE.md#closing-the-window)), but it always starts with one, and it needs a desktop
+  to show the icon.
 - **An MCP layer** over the same commands, for agents that speak MCP.
 - **Running code on a runtime and transferring files** to and from it.
 
