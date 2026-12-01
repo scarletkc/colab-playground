@@ -24,7 +24,7 @@ use super::{
     StopArgs, SwitchAccountArgs, endpoint_file, kind_name, owner::ANSWER_TIMEOUT, state_dir,
 };
 use super::{ExecArgs, MAX_CODE_BYTES};
-use crate::backend::{BackendError, BackendKind, Build};
+use crate::backend::{BackendError, Build, resolve_flavor};
 use colab_playground_core::backend::CodeLanguage;
 
 /// Windows retries a refused loopback connection for about two seconds before it reports the
@@ -494,7 +494,7 @@ pub fn parse_args<S: AsRef<str>>(
     };
     // Before `exec` reads its code: a command line refused for its backend never waits on
     // standard input.
-    let kind = BackendKind::resolve(&backends, env, build).map_err(CtlError::Backend)?;
+    let flavor = resolve_flavor(&backends, env, build).map_err(CtlError::Backend)?;
     let command = match (command, target) {
         ("start", _) => Command::Start(StartArgs {
             accelerator,
@@ -553,7 +553,7 @@ pub fn parse_args<S: AsRef<str>>(
     };
     Ok(Some(CtlArgs {
         command,
-        flavor: kind.flavor(),
+        flavor,
         wait,
     }))
 }
