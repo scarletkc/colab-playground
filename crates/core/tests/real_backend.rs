@@ -2163,3 +2163,183 @@ fn probe_blames_the_configured_path_when_nothing_runs_there() {
     let error = backend.probe(&nc()).unwrap_err();
     assert!(error.is(ErrorKind::InvalidInput), "{error}");
 }
+
+// ---- code run on a runtime. The fake runs these snippets for real, in a folder that stands
+// for the runtime's, so the code is a process on this computer. Linux only, as the runtime: the
+// snippets read `/proc`.
+
+#[cfg(target_os = "linux")]
+fn listed_ref(f: &Fixture, name: &str) -> RuntimeRef {
+    f.b.runtimes(&nc())
+        .unwrap()
+        .runtimes
+        .into_iter()
+        .find(|r| r.id.name.as_deref() == Some(name))
+        .expect("listed")
+        .id
+}
+
+/// Polls `run` until it has ended and all of its output is read; the output and the last poll.
+#[cfg(target_os = "linux")]
+fn run_to_end(
+    f: &Fixture,
+    run: &colab_playground_core::backend::CodeRun,
+) -> (String, colab_playground_core::backend::CodePoll) {
+    let (mut output, mut offset) = (String::new(), 0);
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        let poll = f.b.poll_code(run, offset, &nc()).unwrap();
+        output.push_str(&poll.output);
+        offset = poll.offset;
+        if !poll.running && poll.offset >= poll.size {
+            return (output, poll);
+        }
+        assert!(Instant::now() < end, "still running: {output}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Whether process `pid` still runs (a zombie does not).
+#[cfg(target_os = "linux")]
+fn process_runs(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        let state = stat.rsplit_once(')').map(|(_, rest)| rest.trim_start());
+        !matches!(
+            state.and_then(|rest| rest.chars().next()),
+            Some('Z' | 'X') | None
+        )
+    })
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn code_runs_on_its_own_and_ends_with_its_exit_code() {
+    use colab_playground_core::backend::CodeLanguage;
+    let f = fixture();
+    f.adopt_alice();
+    f.provision("box", Accelerator::None);
+    let target = listed_ref(&f, "box");
+
+    let code =
+        "import os, sys\nprint('in', os.getcwd())\nprint('oops', file=sys.stderr)\nsys.exit(3)\n";
+    let run =
+        f.b.start_code(&target, CodeLanguage::Python, code, &nc())
+            .unwrap();
+    assert!(run.dir.ends_with(&format!("/code/{}", run.id)), "{run:?}");
+    assert_eq!(run.session, "box");
+    let (output, last) = run_to_end(&f, &run);
+    assert_eq!(last.exit_code, Some(3));
+    let content = f.state.join("vm").join(&target.endpoint).join("content");
+    assert_eq!(
+        output,
+        format!("in {}\noops\n", content.display()),
+        "both streams, in Colab's folder"
+    );
+
+    let bash = "echo \"$CPG_RUN_ID-$CPG_FAKE_STATE\"\nprintf 'é%.0s' 1 2 3\n";
+    let run =
+        f.b.start_code(&target, CodeLanguage::Bash, bash, &nc())
+            .unwrap();
+    let (output, last) = run_to_end(&f, &run);
+    assert_eq!(last.exit_code, Some(0));
+    assert_eq!(output, "-\nééé", "no CPG_ variables reach it");
+
+    // What started it is in the CLI's history (the code base64-encoded), its output there only
+    // as far as a poll printed it.
+    assert!(f.history("box").contains("/code/"));
+
+    f.b.stop_session(&target, StopOptions::default(), &nc())
+        .unwrap();
+    assert!(
+        f.b.poll_code(&run, 0, &nc())
+            .unwrap_err()
+            .is(ErrorKind::SessionGone)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_poll_reads_a_short_part_and_skips_what_it_cannot_catch_up_with() {
+    use colab_playground_core::backend::CodeLanguage;
+    use colab_playground_core::vm::CODE_BACKLOG;
+    let f = fixture();
+    f.adopt_alice();
+    f.provision("box", Accelerator::None);
+    let target = listed_ref(&f, "box");
+    let code =
+        "import sys\nsys.stdout.write(''.join('line %06d é\\n' % i for i in range(20000)))\n";
+    let run =
+        f.b.start_code(&target, CodeLanguage::Python, code, &nc())
+            .unwrap();
+    let (output, last) = run_to_end(&f, &run);
+    assert_eq!(last.exit_code, Some(0));
+    let whole = 20000 * "line 000000 é\n".len() as u64;
+    assert_eq!(last.size, whole);
+    assert!(
+        output.len() as u64 <= CODE_BACKLOG,
+        "{} bytes read",
+        output.len()
+    );
+    assert!(output.starts_with("line ") && output.ends_with("line 019999 é\n"));
+    assert!(
+        output
+            .lines()
+            .all(|line| line.len() == "line 000000 é".len())
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn stopping_code_ends_what_it_started_too() {
+    use colab_playground_core::backend::CodeLanguage;
+    let f = fixture();
+    f.adopt_alice();
+    f.provision("box", Accelerator::None);
+    let target = listed_ref(&f, "box");
+    // A child that ignores SIGTERM, so only the SIGKILL that follows ends it.
+    let code = "python3 -c 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); \
+                print(\"ready\", flush=True); time.sleep(300)' &\necho \"$!\"\nwait\n";
+    let run =
+        f.b.start_code(&target, CodeLanguage::Bash, code, &nc())
+            .unwrap();
+    let (mut output, mut offset) = (String::new(), 0);
+    let end = Instant::now() + Duration::from_secs(30);
+    while !output.contains("ready") {
+        assert!(Instant::now() < end, "{output}");
+        let poll = f.b.poll_code(&run, offset, &nc()).unwrap();
+        assert!(poll.running);
+        output.push_str(&poll.output);
+        offset = poll.offset;
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let child: u32 = output.lines().next().unwrap().parse().unwrap();
+    assert!(process_runs(child));
+
+    assert!(f.b.stop_code(&run, &nc()).unwrap(), "it was running");
+    assert!(
+        !process_runs(child),
+        "the child that ignored SIGTERM is gone"
+    );
+    let poll = f.b.poll_code(&run, offset, &nc()).unwrap();
+    assert!(!poll.running);
+    assert_eq!(poll.exit_code, None, "ended by a signal, not on its own");
+    assert!(
+        !f.b.stop_code(&run, &nc()).unwrap(),
+        "nothing is left to stop"
+    );
+
+    // A folder that is gone leaves nothing to read.
+    std::fs::remove_dir_all(
+        f.state
+            .join("vm")
+            .join(&target.endpoint)
+            .join("code")
+            .join(&run.id),
+    )
+    .unwrap();
+    assert!(
+        f.b.poll_code(&run, 0, &nc())
+            .unwrap_err()
+            .is(ErrorKind::CodeFailed)
+    );
+}

@@ -49,10 +49,11 @@ Goals
 - Plugins: everything beyond the Colab core is a plugin. `llama-cpp` is bundled.
 - A mock backend drives the whole UI without WSL, the CLI or a Google account.
 - Control from the command line: `colab-playground ctl` lets scripts and AI agents read what the
-  running app shows, and start, stop and extend runtimes and forward their ports through it. It
-  asks the copy of the app that owns the state and never builds a backend of its own, so what it
-  reads and does is what the window shows. It is off until the user turns it on in Settings, and
-  changes need a second permission of their own ([what comes next](ROADMAP.md#headless-control)).
+  running app shows, and start, stop and extend runtimes, forward their ports and run code on them
+  through it. It asks the copy of the app that owns the state and never builds a backend of its
+  own, so what it reads and does is what the window shows. It is off until the user turns it on
+  in Settings, and changes need a second permission of their own
+  ([what comes next](ROADMAP.md#headless-control)).
 
 Non-goals (v1)
 
@@ -143,7 +144,10 @@ Properties the code must keep. A change that breaks one is wrong even if every t
   extensions away. A change that cannot happen now (the app busy starting, closing, updating or
   changing accounts) is refused, not queued. A request whose client stopped waiting before the
   app began on it is left undone. Once an operation has begun, a client that goes away cancels
-  nothing: it ends on its own or when it is cancelled by name.
+  nothing: it ends on its own or when it is cancelled by name. Running code on a runtime is the
+  one change with no counterpart in the window: it runs there as a plugin's script does, never on
+  this computer, and the code can change anything on that runtime, even end what stops the
+  runtime with the app closed; the stops that the app makes itself while it runs still hold.
 - **The number of sessions the app creates is capped**, so a retry loop cannot fan out into many
   billed VMs.
 - **The app replaces itself only when the user asks, and only with a download whose signature

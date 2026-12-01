@@ -95,6 +95,9 @@ pub enum ErrorKind {
     PluginNotFound,
     /// A plugin run reported `failed`. Params: `stage`, `message`.
     PluginRunFailed,
+    /// Code run on a runtime exited with a code other than 0 (param: `exit_code`), or ended
+    /// without one ([`crate::backend::Backend::poll_code`]).
+    CodeFailed,
     /// A plugin's endpoint did not answer its health probe.
     HealthCheckFailed,
     /// `git clone` failed. Param: `url`.
@@ -158,7 +161,7 @@ impl ErrorKind {
             K::OrphanSuspected => NextStep::ReviewRuntimes,
             K::WslUnavailable => NextStep::InstallWsl,
             K::UnsupportedCliVersion => NextStep::UpdateApp,
-            K::InstallFailed | K::PluginRunFailed => NextStep::ViewLog,
+            K::InstallFailed | K::PluginRunFailed | K::CodeFailed => NextStep::ViewLog,
             K::Http | K::HttpUnavailable | K::GitFailed | K::HealthCheckFailed => {
                 NextStep::CheckNetwork
             }

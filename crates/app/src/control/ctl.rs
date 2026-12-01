@@ -23,7 +23,9 @@ use super::{
     OperationState, PROTOCOL_VERSION, Request, Response, StartArgs, StopArgs, endpoint_file,
     kind_name, owner::ANSWER_TIMEOUT, state_dir,
 };
+use super::{ExecArgs, MAX_CODE_BYTES};
 use crate::backend::{BackendError, BackendKind, Build};
+use colab_playground_core::backend::CodeLanguage;
 
 /// Windows retries a refused loopback connection for about two seconds before it reports the
 /// refusal; a live owner's port completes the connection at once.
@@ -38,7 +40,7 @@ const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 const WAIT_POLL: Duration = Duration::from_secs(1);
 
 /// The commands `ctl` offers, in the order its usage lists them.
-const COMMANDS: [&str; 11] = [
+const COMMANDS: [&str; 12] = [
     "status",
     "accounts",
     "sessions",
@@ -50,10 +52,12 @@ const COMMANDS: [&str; 11] = [
     "close-forward",
     "operation",
     "cancel",
+    "exec",
 ];
 const RUNTIME: &str = "a runtime: its session name or endpoint, as `sessions` lists them";
 const LOCAL_PORT: &str = "the port on this computer that the forward listens on";
 const OPERATION_ID: &str = "the operation's id, as the command that began it answered";
+const CODE: &str = "code to run: --code <code>, or --file <path> (- for standard input)";
 const NAME_RULE: &str =
     "a session name: 1 to 63 letters, digits, '.', '_' or '-', starting with a letter or digit";
 const PORT_RULE: &str = "a port number from 1 to 65535";
@@ -92,6 +96,13 @@ pub enum CtlError {
     },
     /// Both `--mock` and `--real`, or a bad `COLAB_PLAYGROUND_BACKEND`.
     Backend(BackendError),
+    /// Two flags that each give the same thing.
+    BothGiven(&'static str, &'static str),
+    /// Code for `exec` that cannot be sent: where it came from, and why.
+    UnusableCode {
+        source: String,
+        reason: String,
+    },
 }
 
 impl fmt::Display for CtlError {
@@ -113,6 +124,8 @@ impl fmt::Display for CtlError {
             }
             CtlError::MissingTarget { command, what } => write!(f, "{command} needs {what}"),
             CtlError::Backend(error) => error.fmt(f),
+            CtlError::BothGiven(first, second) => write!(f, "give {first} or {second}, not both"),
+            CtlError::UnusableCode { source, reason } => write!(f, "{source}: {reason}"),
         }
     }
 }
@@ -149,11 +162,13 @@ pub fn usage() -> String {
   close-forward <local-port> [--yes]
   operation <id> [--wait <seconds>]
   cancel <id> [--yes]
+  exec <runtime> (--code <code> | --file <path|->) [--bash] [--account <email>]
+       [--yes]
 Prints the running Colab Playground's answer as one line of JSON. It must allow control from
 the command line (Settings); the commands that take --yes need it to allow changes too, and
 without --yes they change nothing and answer with what they would do. <runtime> is a session
 name or endpoint as `sessions` lists them. A change answers with an operation <id>; a wait
-that runs out leaves the operation running."
+that runs out leaves the operation running. exec runs Python, or Bash with --bash."
     )
 }
 
@@ -202,6 +217,7 @@ pub fn parse_args<S: AsRef<str>>(
     let (mut help, mut yes) = (false, false);
     let (mut hardware, mut name, mut account, mut wait) = (None, None, None, None);
     let (mut remote_port, mut local_port, mut health) = (None, None, None);
+    let (mut code, mut file, mut bash) = (None, None, false);
     let mut rest = args.iter().map(AsRef::as_ref);
     while let Some(arg) = rest.next() {
         let (flag, inline) = match arg.split_once('=') {
@@ -244,6 +260,18 @@ pub fn parse_args<S: AsRef<str>>(
                 health = Some(value_of("--health", inline, &mut rest)?);
                 given.push("--health");
             }
+            ("--code", _) => {
+                code = Some(value_of("--code", inline, &mut rest)?);
+                given.push("--code");
+            }
+            ("--file", _) => {
+                file = Some(value_of("--file", inline, &mut rest)?);
+                given.push("--file");
+            }
+            ("--bash", None) => {
+                bash = true;
+                given.push("--bash");
+            }
             _ if arg.starts_with('-') => return Err(CtlError::UnknownArgument(arg.to_owned())),
             _ => words.push(arg),
         }
@@ -267,6 +295,10 @@ pub fn parse_args<S: AsRef<str>>(
         Some("close-forward") => (&["--yes"], Some(LOCAL_PORT)),
         Some("operation") => (&["--wait"], Some(OPERATION_ID)),
         Some("cancel") => (&["--yes"], Some(OPERATION_ID)),
+        Some("exec") => (
+            &["--yes", "--account", "--code", "--file", "--bash"],
+            Some(RUNTIME),
+        ),
         _ => (&[], None),
     };
     if let Some(command) = command {
@@ -380,6 +412,17 @@ pub fn parse_args<S: AsRef<str>>(
         }),
         ("operation", Some(id)) => Command::Operation(OperationArgs { id }),
         ("cancel", Some(id)) => Command::Cancel(CancelArgs { id, yes }),
+        ("exec", Some(runtime)) => Command::Exec(ExecArgs {
+            runtime,
+            account: account.map(str::to_owned),
+            language: if bash {
+                CodeLanguage::Bash
+            } else {
+                CodeLanguage::Python
+            },
+            code: load_code(code, file)?,
+            yes,
+        }),
         (read, _) => Command::READ
             .into_iter()
             .find(|known| known.name() == read)
@@ -391,6 +434,50 @@ pub fn parse_args<S: AsRef<str>>(
         flavor: kind.flavor(),
         wait,
     }))
+}
+
+/// The code `exec` runs: the text of `--code`, or what the file `--file` names holds (`-`:
+/// standard input). Read only once every argument is checked, and never more than one byte past
+/// what `exec` takes.
+fn load_code(code: Option<&str>, file: Option<&str>) -> Result<String, CtlError> {
+    let (source, read) = match (code, file) {
+        (Some(_), Some(_)) => return Err(CtlError::BothGiven("--code", "--file")),
+        (None, None) => {
+            return Err(CtlError::MissingTarget {
+                command: "exec",
+                what: CODE,
+            });
+        }
+        (Some(code), None) => ("--code".to_owned(), Ok(code.as_bytes().to_vec())),
+        (None, Some("-")) => ("--file -".to_owned(), read_code(io::stdin().lock())),
+        (None, Some(path)) => (
+            format!("--file {path}"),
+            fs::File::open(path).and_then(read_code),
+        ),
+    };
+    let unusable = |reason: String| CtlError::UnusableCode {
+        source: source.clone(),
+        reason,
+    };
+    let bytes = read.map_err(|error| unusable(error.to_string()))?;
+    if bytes.len() > MAX_CODE_BYTES {
+        return Err(unusable(format!(
+            "more than the {MAX_CODE_BYTES} bytes of code that exec takes"
+        )));
+    }
+    let code = String::from_utf8(bytes).map_err(|_| unusable("not UTF-8 text".to_owned()))?;
+    if code.trim().is_empty() {
+        return Err(unusable("no code to run".to_owned()));
+    }
+    Ok(code)
+}
+
+fn read_code(reader: impl Read) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader
+        .take(MAX_CODE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// What `ctl` prints, and its exit code.
@@ -1047,6 +1134,110 @@ mod tests {
         assert!(
             !dir.path().join("control-mock.lock").exists(),
             "ctl takes no lock"
+        );
+    }
+
+    #[test]
+    fn running_code_takes_it_from_one_place_once_the_rest_checks_out() {
+        use std::fs;
+
+        use colab_playground_core::backend::CodeLanguage;
+
+        use super::{CODE, ExecArgs, MAX_CODE_BYTES, RUNTIME};
+
+        assert_eq!(
+            command(&["exec", "t4-91c2", "--code", "print(1)"]),
+            Command::Exec(ExecArgs {
+                runtime: "t4-91c2".into(),
+                account: None,
+                language: CodeLanguage::Python,
+                code: "print(1)".into(),
+                yes: false,
+            }),
+            "a preview of where it would run"
+        );
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let script = dir.path().join("job.sh");
+        fs::write(&script, "nvidia-smi\n").expect("written");
+        let path = script.to_str().expect("a UTF-8 path");
+        assert_eq!(
+            command(&[
+                "exec",
+                "t4-91c2",
+                "--file",
+                path,
+                "--bash",
+                "--account=ada@example.com",
+                "--yes"
+            ]),
+            Command::Exec(ExecArgs {
+                runtime: "t4-91c2".into(),
+                account: Some("ada@example.com".into()),
+                language: CodeLanguage::Bash,
+                code: "nvidia-smi\n".into(),
+                yes: true,
+            })
+        );
+        assert_eq!(
+            parsed(&["exec", "t4-91c2", "--code", "ls", "--file", path]),
+            Err(CtlError::BothGiven("--code", "--file"))
+        );
+        assert!(matches!(
+            parsed(&["exec", "t4-91c2", "--yes"]),
+            Err(CtlError::MissingTarget {
+                command: "exec",
+                what: CODE
+            })
+        ));
+        assert!(matches!(
+            parsed(&["exec", "--code", "print(1)"]),
+            Err(CtlError::MissingTarget {
+                command: "exec",
+                what: RUNTIME
+            })
+        ));
+        assert_eq!(
+            parsed(&["exec", "t4-91c2", "--file", "/no/such/file", "--help"]),
+            Ok(None),
+            "the usage reads no file"
+        );
+        assert_eq!(
+            parsed(&["forward", "t4-91c2", "--bash"]),
+            Err(CtlError::NotForCommand {
+                flag: "--bash",
+                command: "forward"
+            })
+        );
+        assert_eq!(
+            parsed(&["exec", "t4-91c2", "--code", "ls", "--port", "8000"]),
+            Err(CtlError::NotForCommand {
+                flag: "--port",
+                command: "exec"
+            })
+        );
+
+        let unusable = |args: &[&str]| match parsed(args) {
+            Err(CtlError::UnusableCode { source, reason }) => format!("{source}: {reason}"),
+            other => panic!("{args:?} gave {other:?}"),
+        };
+        assert_eq!(
+            unusable(&["exec", "t4-91c2", "--code", " \n"]),
+            "--code: no code to run"
+        );
+        fs::write(&script, [0xff, 0xfe, b'\n']).expect("written");
+        assert_eq!(
+            unusable(&["exec", "t4-91c2", "--file", path]),
+            format!("--file {path}: not UTF-8 text")
+        );
+        fs::write(&script, vec![b'#'; MAX_CODE_BYTES + 1]).expect("written");
+        assert!(unusable(&["exec", "t4-91c2", "--file", path]).contains("more than the"));
+        fs::write(&script, vec![b'#'; MAX_CODE_BYTES]).expect("written");
+        assert!(
+            matches!(command(&["exec", "t4-91c2", "--file", path]), Command::Exec(args) if args.code.len() == MAX_CODE_BYTES)
+        );
+        assert!(
+            unusable(&["exec", "t4-91c2", "--file", "/no/such/file"])
+                .starts_with("--file /no/such/file: ")
         );
     }
 }

@@ -34,10 +34,11 @@ A stopped runtime is wiped, and the guards stop runtimes on their own. A session
 ### Headless control
 
 `colab-playground ctl` reads what the running app shows (its status, the accounts, the sessions
-and the usage), and starts, stops and extends runtimes and opens and closes port forwards through
-it ([USAGE.md](USAGE.md#control-from-the-command-line)). The next steps keep the same footing:
-`ctl` asks the copy of the app that owns the state, nothing works until the user allows control
-from the command line, and nothing changes until they also allow changes.
+and the usage), and starts, stops and extends runtimes, opens and closes port forwards and runs
+code on runtimes through it ([USAGE.md](USAGE.md#control-from-the-command-line)). The next
+steps keep the same footing: `ctl` asks the copy of the app that owns the state, nothing works
+until the user allows control from the command line, and nothing changes until they also allow
+changes.
 
 - **More commands that change things:** run a plugin, switch account, and change an auto-stop in
   the window's other ways, on the footing the others have: a preview unless `--yes` is given, and
@@ -49,7 +50,9 @@ from the command line, and nothing changes until they also allow changes.
 - **Starting without a window:** the app as an owner in the background, for a computer nobody
   looks at.
 - **An MCP layer** over the same commands, for agents that speak MCP.
-- **Running code on a runtime and transferring files** to and from it.
+- **Transferring files** to and from a runtime, beside running code there (`exec`). `colab
+  upload` and `colab download` put the runtime's proxy token in the text of an HTTP error, so
+  their errors must be cleaned before they reach an answer or a log.
 
 ### Plugins worth writing
 

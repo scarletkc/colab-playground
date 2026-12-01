@@ -293,6 +293,7 @@ impl AppState {
             Command::Forward(args) => self.control_forward(args, cx),
             Command::CloseForward(args) => self.control_close_forward(args, cx),
             Command::Cancel(args) => self.control_cancel(args, cx),
+            Command::Exec(args) => self.control_exec(args, cx),
             Command::Activate => Ok(serde_json::json!({})),
         };
         match data {
@@ -340,6 +341,7 @@ impl AppState {
             ("switching_account", ops.is_running(Op::Switch)),
             ("starting_runtime", self.is_provisioning()),
             ("deploying", ops.is_running(Op::PluginRun)),
+            ("running_code", self.running_code() > 0),
             (
                 "stopping_runtimes",
                 ops.any_of(|op| matches!(op, Op::Stop(_) | Op::StopAll)),
