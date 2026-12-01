@@ -19,6 +19,7 @@ use crate::error::{Error, ErrorKind, Result};
 use crate::guard::Decision;
 use crate::hf::HfModel;
 use crate::host::{Line, ProbeReport};
+use crate::outside::CliSession;
 use crate::plugins::{InputValue, PluginInfo, PluginList, PluginPreview, ResolvedEndpoint};
 use crate::provision::{ProvisionEvent, ProvisionOutcome, ProvisionSpec};
 use crate::quant::GgufListing;
@@ -88,6 +89,10 @@ pub struct Runtime {
     pub managed: bool,
     /// Ledger entry (start time, policy, spend, watchdog) when managed.
     pub tracked: Option<TrackedSession>,
+    /// For a runtime this app did not start, its record in the Colab CLI when a user started it
+    /// there.
+    #[serde(default)]
+    pub cli_session: Option<CliSession>,
     /// Estimated burn rate (≈).
     pub estimated_rate_cu_per_hour: Option<f64>,
     /// Estimated spend so far (≈).
@@ -288,6 +293,12 @@ pub enum PluginRunEvent {
         /// The whole log, a file on the runtime.
         path: String,
     },
+    /// The log and the status text cannot be shown: the run was given secrets, and the
+    /// runtime no longer holds what hides them ([`crate::vm::ENV_SCRUB_REQUIRED`]). Sent once.
+    LogWithheld {
+        /// The whole log, a file on the runtime.
+        path: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -470,10 +481,22 @@ pub trait Backend: Send + Sync {
     fn remove_plugin(&self, id: &str) -> Result<()>;
     /// Deletes a folder of the plugins directory that failed to load.
     fn remove_failed_plugin(&self, folder: &str) -> Result<()>;
-    /// Runs a plugin until it reports `ready` (or fails / is cancelled).
+    /// Runs a plugin until it reports `ready` (or fails / is cancelled). Once the script is
+    /// started, the run is recorded on its session ([`TrackedSession::run`]) until it fails or
+    /// is cancelled.
     fn run_plugin(
         &self,
         spec: PluginRunSpec,
+        events: Events<PluginRunEvent>,
+        cancel: &CancelToken,
+    ) -> Result<PluginRunOutcome>;
+    /// Follows the run recorded on `target` again, from the start of its log, as
+    /// [`Backend::run_plugin`] follows it after the start: for a run this app started before it
+    /// was closed (active account only). It ends the way that run would have, the session it
+    /// provisioned stopped where the run would have stopped it.
+    fn reattach_run(
+        &self,
+        target: &RuntimeRef,
         events: Events<PluginRunEvent>,
         cancel: &CancelToken,
     ) -> Result<PluginRunOutcome>;
