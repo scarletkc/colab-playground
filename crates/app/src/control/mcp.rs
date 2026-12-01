@@ -226,8 +226,14 @@ where
         // reach a call either: calls are answered one at a time, in order.
         let id = id?;
         // Checked before anything runs, so an answer always carries the id it answers. 1.0 is
-        // an integer too, as JSON Schema counts them, and goes back as it came.
-        let good_id = id.is_string() || id.as_f64().is_some_and(|value| value.fract() == 0.0);
+        // an integer too, as JSON Schema counts them, but only below 2^52: from there on a
+        // fraction no longer shows in the number it is read as.
+        let good_id = id.is_string()
+            || id.is_i64()
+            || id.is_u64()
+            || id
+                .as_f64()
+                .is_some_and(|value| value.fract() == 0.0 && value.abs() < 2_f64.powi(52));
         if !good_id || message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
             return Some(failed(
                 if good_id { id } else { Value::Null },
@@ -1640,9 +1646,23 @@ mod tests {
             let refused = answer(&line.to_string()).expect("an answer");
             assert_eq!((error(&refused), &refused["id"]), (-32600, &id), "{line}");
         }
+        for line in [
+            r#"{"jsonrpc":"2.0","id":4503599627370496.5,"method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","id":9007199254740993.0,"method":"ping"}"#,
+        ] {
+            let refused = answer(line).expect("an answer");
+            assert_eq!(
+                (error(&refused), &refused["id"]),
+                (-32600, &Value::Null),
+                "{line}: too large to tell from a fraction"
+            );
+        }
         let whole = answer(r#"{"jsonrpc":"2.0","id":2.0,"method":"ping"}"#).expect("an answer");
         assert_eq!(whole["result"], json!({}), "{whole}");
         assert_eq!(whole["id"], json!(2.0), "the id goes back as it came");
+        let large = answer(r#"{"jsonrpc":"2.0","id":9007199254740993,"method":"ping"}"#)
+            .expect("an answer");
+        assert_eq!(large["id"], json!(9_007_199_254_740_993_u64), "{large}");
         assert!(asked.borrow().is_empty());
     }
 
