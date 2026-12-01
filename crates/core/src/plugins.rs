@@ -1274,7 +1274,11 @@ script = "main.py"
         let store = PluginStore::load(None, None).unwrap();
         let p = store.get("notebook-job").expect("bundled plugin");
         assert_eq!(p.source, PluginSource::Bundled);
-        assert!(p.manifest.needs.contains(&Capability::HfToken));
+        // The notebook can read whatever the worker gets, so it gets no saved token: only one the
+        // user types for the run.
+        assert!(p.manifest.needs.is_empty());
+        let token = p.manifest.inputs.iter().find(|i| i.id == "hf_token");
+        assert_eq!(token.map(|i| i.kind), Some(InputKind::Secret));
         // The worker writes the executed notebook there and serves that folder.
         assert_eq!(p.manifest.keep[0].path, "/content/outputs");
         for tag in ["zh-CN", "zh-TW", "ja-JP", "ko-KR"] {

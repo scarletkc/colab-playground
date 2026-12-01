@@ -1,9 +1,9 @@
 api = 1
 id = "notebook-job"
 version = "0.1.0"
-# Optional: a saved Hugging Face token downloads a notebook from a private repo there, and reaches
-# the notebook's own code only when the user ticks "share_hf_token".
-needs = ["hf_token"]
+# No `needs = ["hf_token"]`: the notebook runs as root on the runtime and can read whatever the
+# worker was started with, so the saved token would reach any notebook. A token typed into
+# "hf_token" for a run is meant for the notebook.
 
 [name]
 en = "Run a notebook"
@@ -59,21 +59,20 @@ ja = "省略可。JSON 形式（例：{\"epochs\": 3}）。同じ名前の Colab
 ko = "선택 사항, JSON 형식(예: {\"epochs\": 3}). 같은 이름의 Colab 양식 필드(# @param)의 기본값을 바꿉니다. 나머지 값은 papermill처럼 \"parameters\" 태그가 붙은 셀 뒤에 새 셀을 추가해 설정하며, 그런 셀이 없으면 맨 앞에 추가합니다."
 
 [[inputs]]
-id = "share_hf_token"
-type = "bool"
-default = false
+id = "hf_token"
+type = "secret"
 [inputs.label]
-en = "Give the notebook my Hugging Face token"
-zh-CN = "把我的 Hugging Face 令牌提供给笔记本"
-zh-TW = "把我的 Hugging Face 權杖提供給筆記本"
-ja = "Hugging Face のトークンをノートブックに渡す"
-ko = "내 Hugging Face 토큰을 노트북에 전달"
+en = "Hugging Face token for the notebook (optional)"
+zh-CN = "提供给笔记本的 Hugging Face 令牌（可选）"
+zh-TW = "提供給筆記本的 Hugging Face 權杖（選填）"
+ja = "ノートブックに渡す Hugging Face トークン（省略可）"
+ko = "노트북에 전달할 Hugging Face 토큰(선택 사항)"
 [inputs.help]
-en = "Sets HF_TOKEN for the notebook's code, for gated models or uploading results. Only for notebooks you trust: their code can read the token."
-zh-CN = "为笔记本的代码设置 HF_TOKEN，用于受限模型或上传结果。只对你信任的笔记本开启：它的代码可以读取这个令牌。"
-zh-TW = "為筆記本的程式碼設定 HF_TOKEN，用於受限模型或上傳結果。只對你信任的筆記本開啟：它的程式碼可以讀取這個權杖。"
-ja = "ノートブックのコードに HF_TOKEN を設定します（ゲート付きモデルや結果のアップロード用）。信頼できるノートブックでのみ使ってください。そのコードはトークンを読み取れます。"
-ko = "노트북 코드에 HF_TOKEN을 설정합니다(게이트 모델이나 결과 업로드용). 신뢰하는 노트북에서만 켜세요. 그 코드는 토큰을 읽을 수 있습니다."
+en = "Set as HF_TOKEN for the notebook's code, for gated models or uploading results, and used to download a notebook from a private Hugging Face repo. Give it only to notebooks you trust: their code can read it."
+zh-CN = "会设置为笔记本代码的 HF_TOKEN，用于受限模型或上传结果，也用于从私有 Hugging Face 仓库下载笔记本。只提供给你信任的笔记本：它的代码可以读取这个令牌。"
+zh-TW = "會設定為筆記本程式碼的 HF_TOKEN，用於受限模型或上傳結果，也用於從私有 Hugging Face 儲存庫下載筆記本。只提供給你信任的筆記本：它的程式碼可以讀取這個權杖。"
+ja = "ノートブックのコードの HF_TOKEN として設定され（ゲート付きモデルや結果のアップロード用）、非公開の Hugging Face リポジトリからノートブックをダウンロードするときにも使います。信頼できるノートブックにだけ渡してください。そのコードはトークンを読み取れます。"
+ko = "노트북 코드의 HF_TOKEN으로 설정되며(게이트 모델이나 결과 업로드용), 비공개 Hugging Face 저장소에서 노트북을 내려받을 때도 쓰입니다. 신뢰하는 노트북에만 전달하세요. 그 코드는 토큰을 읽을 수 있습니다."
 
 [[inputs]]
 id = "port"

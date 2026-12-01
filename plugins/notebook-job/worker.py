@@ -8,8 +8,8 @@ write an HTML copy -> serve /content/outputs on the results port -> report
 ``ready`` -> keep serving until the session stops.
 
 Protocol (see docs/PLUGINS.md):
-  * inputs arrive as ``PLUGIN_INPUT_<ID>``; a saved Hugging Face token as
-    ``PLUGIN_HF_TOKEN`` (optional);
+  * inputs arrive as ``PLUGIN_INPUT_<ID>``, the optional Hugging Face token
+    for the notebook as the secret input ``hf_token``;
   * progress is written atomically to ``$PLUGIN_STATUS_FILE``;
   * running cells, and downloads from the results server, touch
     ``$PLUGIN_HEARTBEAT`` (read by the VM watchdog). A finished job that
@@ -45,9 +45,8 @@ MAX_NOTEBOOK_BYTES = 100 * 1024 * 1024
 
 NOTEBOOK = E("PLUGIN_INPUT_NOTEBOOK", "").strip()
 PARAMETERS = E("PLUGIN_INPUT_PARAMETERS", "").strip()
-SHARE_HF_TOKEN = E("PLUGIN_INPUT_SHARE_HF_TOKEN", "0") == "1"
 PORT = int(float(E("PLUGIN_INPUT_PORT", "8001") or 8001))
-HF_TOKEN = E("PLUGIN_HF_TOKEN", "")
+HF_TOKEN = E("PLUGIN_INPUT_HF_TOKEN", "")
 SECRETS = [s for s in (HF_TOKEN,) if s]
 _current_stage = ["fetch"]
 _client = [None]  # the NotebookClient while cells run, for SIGTERM
@@ -477,11 +476,13 @@ def main():
     except ValueError as exc:
         fail(str(exc))
     server = results_server()
-    # The notebook's kernel inherits this environment: it gets none of the
-    # inputs, and the token only when the user said so.
+    # The notebook's kernel inherits this environment: none of the inputs, and
+    # a token given for the run as HF_TOKEN. The notebook could read the token
+    # from this process anyway (/proc/<pid>/environ), which is why there is no
+    # way to give the worker one the notebook should not have.
     for key in [k for k in os.environ if k.startswith("PLUGIN_")]:
         del os.environ[key]
-    if SHARE_HF_TOKEN and HF_TOKEN:
+    if HF_TOKEN:
         os.environ["HF_TOKEN"] = HF_TOKEN
 
     busy = threading.Event()
