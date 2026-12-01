@@ -402,7 +402,9 @@ def on_sigterm(*_):
 def save(nb, path):
     import nbformat
 
-    write_atomic(path, nbformat.writes(nb).encode("utf-8"))
+    # The copies are there to be downloaded and passed on: the token stays out
+    # of them, as it does out of the run log.
+    write_atomic(path, redact(nbformat.writes(nb)).encode("utf-8"))
 
 
 def save_html(nb, path):
@@ -413,7 +415,7 @@ def save_html(nb, path):
     except Exception as exc:  # noqa: BLE001
         print("no HTML copy of the notebook: %s: %s" % (type(exc).__name__, exc), flush=True)
         return False
-    write_atomic(path, body.encode("utf-8"))
+    write_atomic(path, redact(body).encode("utf-8"))
     return True
 
 
