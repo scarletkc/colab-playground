@@ -10,8 +10,10 @@ asks for and what it receives before anything is installed.
 rules below, and nobody else runs it. The app installs whatever the repository holds on the day you
 install it, so a plugin can change after it was listed. Its script runs on your paid runtime and
 receives what you type into its form. If it asks for them, it also receives your saved Hugging
-Face token, and your Google Drive once you connect Drive for a run
-([Security model](PLUGINS.md#security-model)). Install only plugins you trust.
+Face token, and your Google Drive once you connect Drive for a run. Drive then stays connected
+until the runtime stops, and anything that runs there, later plugins included, can read, change
+and delete your files in it ([Security model](PLUGINS.md#security-model)). Install only plugins
+you trust.
 
 | Plugin | What it does | Tested on | Receives |
 | --- | --- | --- | --- |
