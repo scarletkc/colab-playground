@@ -1,7 +1,7 @@
 //! Closing the window into the tray: while the tray icon shows, closing leaves the app running
 //! with nothing asked, and the icon's menu, a second launch or the Dock opens the window again,
 //! showing what it showed. Without the icon, or with the setting off, closing quits as before
-//! (`quit`, `sessions`).
+//! (`quit`, `sessions`). The setting names the place each OS shows the icon in.
 //!
 //! No test makes a real tray icon: the harness reports one with `set_tray_status`, as the tray
 //! does when the desktop takes its icon.
@@ -9,10 +9,15 @@
 use colab_playground::{
     app::show_main_window,
     control::{self, Command},
+    i18n::{Language, catalog},
+    platform::TrayKind,
     route::Route,
     state::{AppState, Overlay, TrayStatus},
     ui::{
-        pages::{sessions::forward_selector, settings::TRAY_SELECTOR},
+        pages::{
+            sessions::forward_selector,
+            settings::{TRAY_SELECTOR, tray_text},
+        },
         root::RootView,
     },
 };
@@ -259,4 +264,54 @@ fn the_setting_is_on_until_turned_off_in_settings(cx: &mut TestAppContext) {
     );
     app.click(TRAY_SELECTOR);
     assert!(app.read(|state, _| state.close_to_tray_setting()));
+}
+
+#[test]
+fn each_os_names_the_place_its_icon_shows_in() {
+    const KINDS: [TrayKind; 3] = [
+        TrayKind::SystemTray,
+        TrayKind::MenuBar,
+        TrayKind::DesktopTray,
+    ];
+    const STATUSES: [TrayStatus; 3] = [
+        TrayStatus::Absent,
+        TrayStatus::Shown,
+        TrayStatus::Unavailable,
+    ];
+    for language in Language::ALL {
+        let i18n = catalog(language);
+        for kind in KINDS {
+            for status in STATUSES {
+                let text = tray_text(kind, status);
+                let words = format!(
+                    "{} {}",
+                    i18n.text(text.title, &[]),
+                    i18n.text(text.description, &[])
+                );
+                let case = format!("{kind:?}, {status:?}, {}: {words}", language.tag());
+                assert!(!words.contains("macOS"), "each OS has its own text: {case}");
+                assert_eq!(
+                    words.contains("GNOME"),
+                    kind == TrayKind::DesktopTray && status == TrayStatus::Unavailable,
+                    "only a Linux desktop without a tray hears about GNOME: {case}"
+                );
+            }
+        }
+        for status in STATUSES {
+            let menu_bar = tray_text(TrayKind::MenuBar, status);
+            let tray = tray_text(TrayKind::SystemTray, status);
+            assert_ne!(
+                i18n.text(menu_bar.title, &[]),
+                i18n.text(tray.title, &[]),
+                "the menu bar has its own title in {}",
+                language.tag()
+            );
+            assert_ne!(
+                i18n.text(menu_bar.description, &[]),
+                i18n.text(tray.description, &[]),
+                "and its own description in {}, {status:?}",
+                language.tag()
+            );
+        }
+    }
 }

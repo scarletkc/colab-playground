@@ -222,7 +222,8 @@ a left click on the icon opens it too. Only a secret you were typing has to be t
 - **To quit**, choose **Quit Colab Playground** in the icon's menu (or press Cmd+Q on macOS).
   While runtimes bill, the window opens and asks first.
 - **To quit by closing the window** instead, turn off Settings → General → **Keep running in the
-  tray**. Closing then quits, asking first while runtimes bill.
+  tray** (**Keep running in the menu bar** on macOS). Closing then quits, asking first while
+  runtimes bill.
 - **On Linux** the icon needs a tray that takes StatusNotifierItem icons: KDE Plasma and most
   other desktops have one; GNOME needs the AppIndicator extension, which Ubuntu ships. Without
   one, closing the window quits, and the setting says so. Once a tray is there, turn the setting

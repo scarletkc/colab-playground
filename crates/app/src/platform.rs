@@ -197,6 +197,30 @@ pub fn uses_wsl() -> bool {
     environment_kind() == EnvironmentKind::Wsl
 }
 
+/// Where the tray icon shows, which decides what Settings calls that place and why it says
+/// closing quits when the setting is on but no icon shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayKind {
+    /// Windows' system tray, which is always there: the icon is missing only if adding it
+    /// failed.
+    SystemTray,
+    /// The macOS menu bar, which is always there too.
+    MenuBar,
+    /// A Linux desktop's tray, which some desktops lack: GNOME shows tray icons only with an
+    /// extension.
+    DesktopTray,
+}
+
+pub fn tray_kind() -> TrayKind {
+    if cfg!(windows) {
+        TrayKind::SystemTray
+    } else if cfg!(target_os = "macos") {
+        TrayKind::MenuBar
+    } else {
+        TrayKind::DesktopTray
+    }
+}
+
 /// The tray icon's picture where the system draws a PNG: the drawing nearest the size it shows
 /// at. Windows shows tray icons at 16 to 32 pixels; Ely draws Linux's at 64. macOS shows an SF
 /// Symbol instead.

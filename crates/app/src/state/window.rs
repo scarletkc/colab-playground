@@ -17,7 +17,8 @@ pub enum TrayStatus {
     #[default]
     Absent,
     Shown,
-    /// The setting is on, but the desktop shows no icon (a Linux desktop without a tray).
+    /// The setting is on, but no icon shows: a Linux desktop without a tray, or adding the icon
+    /// failed.
     Unavailable,
 }
 

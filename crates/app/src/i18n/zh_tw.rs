@@ -66,11 +66,24 @@ pub(super) const MESSAGES: Messages = &[
     (SETTINGS_TRAY_TITLE, "在系統匣中保持執行"),
     (
         SETTINGS_TRAY_DESCRIPTION,
-        "關閉視窗後 Colab Playground 仍在執行，圖示留在系統匣（macOS 上為選單列）。連接埠轉送保持開啟，執行階段持續計費。從圖示的選單結束。",
+        "關閉視窗後 Colab Playground 仍在執行，圖示留在系統匣。連接埠轉送保持開啟，執行階段持續計費。從圖示的選單結束。",
     ),
     (
         SETTINGS_TRAY_UNAVAILABLE,
         "你的桌面不顯示系統匣圖示，因此關閉視窗會結束程式。桌面有了系統匣後（GNOME 上需要 AppIndicator 擴充功能），請將此項關閉後再開啟。",
+    ),
+    (
+        SETTINGS_TRAY_FAILED,
+        "圖示未能加入系統匣，因此關閉視窗會結束程式。將此項關閉後再開啟即可重試。",
+    ),
+    (SETTINGS_MENU_BAR_TITLE, "在選單列中保持執行"),
+    (
+        SETTINGS_MENU_BAR_DESCRIPTION,
+        "關閉視窗後 Colab Playground 仍在執行，圖示留在選單列。連接埠轉送保持開啟，執行階段持續計費。從圖示的選單結束。",
+    ),
+    (
+        SETTINGS_MENU_BAR_FAILED,
+        "圖示未能加入選單列，因此關閉視窗會結束程式。將此項關閉後再開啟即可重試。",
     ),
     (TRAY_OPEN, "開啟 Colab Playground"),
     (SETTINGS_ABOUT_TITLE, "關於"),

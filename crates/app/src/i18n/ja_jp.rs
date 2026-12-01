@@ -76,11 +76,24 @@ pub(super) const MESSAGES: Messages = &[
     (SETTINGS_TRAY_TITLE, "トレイで実行を続ける"),
     (
         SETTINGS_TRAY_DESCRIPTION,
-        "ウィンドウを閉じても Colab Playground は実行を続け、アイコンがシステムトレイ（macOS ではメニューバー）に残ります。ポート転送は開いたままで、ランタイムの課金も続きます。終了はアイコンのメニューから行います。",
+        "ウィンドウを閉じても Colab Playground は実行を続け、アイコンがシステムトレイに残ります。ポート転送は開いたままで、ランタイムの課金も続きます。終了はアイコンのメニューから行います。",
     ),
     (
         SETTINGS_TRAY_UNAVAILABLE,
         "このデスクトップにはトレイアイコンが表示されないため、ウィンドウを閉じると終了します。トレイを使えるようにしたら（GNOME では AppIndicator 拡張機能が必要です）、この設定をいったんオフにしてからオンに戻してください。",
+    ),
+    (
+        SETTINGS_TRAY_FAILED,
+        "システムトレイにアイコンを追加できなかったため、ウィンドウを閉じると終了します。この設定をいったんオフにしてからオンに戻すと、もう一度試します。",
+    ),
+    (SETTINGS_MENU_BAR_TITLE, "メニューバーで実行を続ける"),
+    (
+        SETTINGS_MENU_BAR_DESCRIPTION,
+        "ウィンドウを閉じても Colab Playground は実行を続け、アイコンがメニューバーに残ります。ポート転送は開いたままで、ランタイムの課金も続きます。終了はアイコンのメニューから行います。",
+    ),
+    (
+        SETTINGS_MENU_BAR_FAILED,
+        "メニューバーにアイコンを追加できなかったため、ウィンドウを閉じると終了します。この設定をいったんオフにしてからオンに戻すと、もう一度試します。",
     ),
     (TRAY_OPEN, "Colab Playground を開く"),
     (SETTINGS_ABOUT_TITLE, "このアプリについて"),

@@ -64,11 +64,24 @@ pub(super) const MESSAGES: Messages = &[
     (SETTINGS_TRAY_TITLE, "在托盘中保持运行"),
     (
         SETTINGS_TRAY_DESCRIPTION,
-        "关闭窗口后 Colab Playground 仍在运行，图标留在系统托盘（macOS 上为菜单栏）。端口转发保持打开，运行时继续计费。从图标的菜单退出。",
+        "关闭窗口后 Colab Playground 仍在运行，图标留在系统托盘。端口转发保持打开，运行时继续计费。从图标的菜单退出。",
     ),
     (
         SETTINGS_TRAY_UNAVAILABLE,
         "你的桌面不显示托盘图标，因此关闭窗口会退出。桌面有了托盘后（GNOME 上需要 AppIndicator 扩展），请将此项关闭后再打开。",
+    ),
+    (
+        SETTINGS_TRAY_FAILED,
+        "图标没能添加到系统托盘，因此关闭窗口会退出。将此项关闭后再打开即可重试。",
+    ),
+    (SETTINGS_MENU_BAR_TITLE, "在菜单栏中保持运行"),
+    (
+        SETTINGS_MENU_BAR_DESCRIPTION,
+        "关闭窗口后 Colab Playground 仍在运行，图标留在菜单栏。端口转发保持打开，运行时继续计费。从图标的菜单退出。",
+    ),
+    (
+        SETTINGS_MENU_BAR_FAILED,
+        "图标没能添加到菜单栏，因此关闭窗口会退出。将此项关闭后再打开即可重试。",
     ),
     (TRAY_OPEN, "打开 Colab Playground"),
     (SETTINGS_ABOUT_TITLE, "关于"),
