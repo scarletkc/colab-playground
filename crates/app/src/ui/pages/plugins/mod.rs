@@ -459,3 +459,21 @@ fn token_card(
     .w_full()
     .into_any_element()
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::COMMUNITY_PLUGINS_PAGE;
+
+    #[test]
+    fn the_community_link_opens_a_file_of_this_repository() {
+        let file = COMMUNITY_PLUGINS_PAGE
+            .strip_prefix(concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/"))
+            .expect("a file on main of this repository");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(file);
+        assert!(path.is_file(), "{} is missing", path.display());
+    }
+}
