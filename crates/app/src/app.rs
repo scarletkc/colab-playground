@@ -66,9 +66,9 @@ pub fn run(options: StateOptions, control: Option<control::Service>) {
 }
 
 /// Options for the main window: centred at its default size, or where it was when it closed
-/// into the tray, with a minimum size, and no OS title bar (the title is still set for the
-/// taskbar and window switcher; the app draws its own strip, see `ui::titlebar`). Decorations,
-/// background and traffic lights per OS come from `platform`.
+/// into the tray (on Wayland the compositor chooses), with a minimum size, and no OS title bar
+/// (the title is still set for the taskbar and window switcher; the app draws its own strip, see
+/// `ui::titlebar`). Decorations, background and traffic lights per OS come from `platform`.
 pub fn window_options(place: Option<WindowPlace>, cx: &App) -> WindowOptions {
     let (window_bounds, display_id) = match place {
         Some(place) => (place.bounds, place.display),
@@ -121,11 +121,12 @@ pub fn show_main_window(cx: &mut App) {
             state.update(cx, |state, cx| state.window_stayed_in_tray(place, cx));
             return;
         }
-    } else {
-        for window in cx.windows() {
-            if let Err(error) = window.update(cx, |_, window, _| window.activate_window()) {
-                log::warn!("app: could not bring a window forward: {error}");
-            }
+    }
+    // Also a window that just opened: on Windows only activating the window itself brings a
+    // program in the background to the front (`cx.activate` does nothing there).
+    for window in cx.windows() {
+        if let Err(error) = window.update(cx, |_, window, _| window.activate_window()) {
+            log::warn!("app: could not bring a window forward: {error}");
         }
     }
     cx.activate(true);
