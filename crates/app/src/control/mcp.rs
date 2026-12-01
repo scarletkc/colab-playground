@@ -157,12 +157,14 @@ where
         if input.read_until(b'\n', &mut line)? == 0 {
             return Ok(());
         }
-        // Text that is not UTF-8 is not JSON either, and gets the parse error.
-        let text = String::from_utf8_lossy(&line);
-        if text.trim().is_empty() {
-            continue;
-        }
-        if let Some(answer) = server.answer_line(&text) {
+        let answer = match std::str::from_utf8(&line) {
+            Ok(text) if text.trim().is_empty() => continue,
+            Ok(text) => server.answer_line(text),
+            // MCP's messages are UTF-8. Replacing the bytes that are not could change an id and
+            // run a request under it, so the line gets the parse error instead.
+            Err(_) => Some(failed(Value::Null, RpcError::new(PARSE_ERROR, "not UTF-8"))),
+        };
+        if let Some(answer) = answer {
             serde_json::to_writer(&mut output, &answer)?;
             output.write_all(b"\n")?;
             output.flush()?;
@@ -223,6 +225,17 @@ where
         // A notification (initialized, cancelled, progress) needs no answer. A cancel cannot
         // reach a call either: calls are answered one at a time, in order.
         let id = id?;
+        // Checked before anything runs, so an answer always carries the id it answers.
+        let good_id = id.is_string() || id.is_i64() || id.is_u64();
+        if !good_id || message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+            return Some(failed(
+                if good_id { id } else { Value::Null },
+                RpcError::new(
+                    INVALID_REQUEST,
+                    "a request is JSON-RPC 2.0, with a string or integer id",
+                ),
+            ));
+        }
         let outcome = match message.get("params") {
             None | Some(Value::Null) => self.request(method, &Map::new()),
             Some(Value::Object(params)) => self.request(method, params),
@@ -325,10 +338,14 @@ fn is_modern(params: &Map<String, Value>) -> Result<bool, RpcError> {
             data: Some(json!({ "supported": supported_versions(), "requested": version })),
         });
     }
-    if !meta.is_some_and(|meta| meta.contains_key(CLIENT_CAPABILITIES_KEY)) {
+    let capabilities = meta.and_then(|meta| meta.get(CLIENT_CAPABILITIES_KEY));
+    if !capabilities.is_some_and(Value::is_object) {
         return Err(RpcError::new(
             INVALID_PARAMS,
-            format!("a request of version {version} carries {CLIENT_CAPABILITIES_KEY} in _meta"),
+            format!(
+                "a request of version {version} carries {CLIENT_CAPABILITIES_KEY} in _meta, \
+an object"
+            ),
         ));
     }
     Ok(true)
@@ -499,10 +516,12 @@ impl Tool {
             .collect();
         let annotations = match self.effect {
             Effect::Reads => json!({ "readOnlyHint": true, "openWorldHint": false }),
+            // Not idempotent, not even a stop or a close: a runtime or a forward started since
+            // can have the name or port that a repeated call names.
             Effect::Adds | Effect::Ends => json!({
                 "readOnlyHint": false,
                 "destructiveHint": self.effect == Effect::Ends,
-                "idempotentHint": self.effect == Effect::Ends,
+                "idempotentHint": false,
                 "openWorldHint": true,
             }),
         };
@@ -569,7 +588,17 @@ impl Arguments {
     fn number(&mut self, name: &'static str) -> Result<Option<String>, String> {
         match self.take(name) {
             None => Ok(None),
-            Some(Value::Number(number)) => Ok(Some(number.to_string())),
+            // 8000.0 is an integer to JSON Schema, and is 8000 to the check.
+            Some(Value::Number(number)) => Ok(Some(match number.as_f64() {
+                Some(value)
+                    if number.is_f64()
+                        && value.fract() == 0.0
+                        && value.abs() <= f64::from(u32::MAX) =>
+                {
+                    format!("{value:.0}")
+                }
+                _ => number.to_string(),
+            })),
             Some(Value::String(text)) => Ok(Some(text)),
             Some(other) => Err(format!("{name} {other} is not a number")),
         }
@@ -1073,6 +1102,15 @@ mod tests {
                 .into(),
             ),
             (
+                "close_forward",
+                json!({ "local_port": 8000.0 }),
+                Command::CloseForward(CloseForwardArgs {
+                    local_port: 8000,
+                    yes: false,
+                })
+                .into(),
+            ),
+            (
                 "get_operation",
                 json!({ "id": "1a2b3c4d-1" }),
                 Command::Operation(OperationArgs {
@@ -1105,6 +1143,7 @@ mod tests {
     #[test]
     fn every_tool_runs_its_command_and_answers_what_ctl_prints() {
         let mut covered = Vec::new();
+        let mut commands = Vec::new();
         for (tool, arguments, expected) in calls() {
             let (mut server, asked) = server(ok());
             let answer = call(&mut server, tool, arguments.clone());
@@ -1120,15 +1159,18 @@ mod tests {
             assert_eq!(serde_json::from_str::<Value>(text).expect("JSON"), ok());
             assert_eq!(tool_for(&expected.command), Some(tool));
             covered.push(tool);
+            commands.push(expected.command.name());
         }
         let mut tools: Vec<&str> = TOOLS.iter().map(|tool| tool.name).collect();
         tools.sort_unstable();
         covered.sort_unstable();
         covered.dedup();
-        assert_eq!(
-            covered, tools,
-            "every tool, and so every command, is called"
-        );
+        assert_eq!(covered, tools, "every tool is called");
+        let mut offered = ctl::commands().to_vec();
+        offered.sort_unstable();
+        commands.sort_unstable();
+        commands.dedup();
+        assert_eq!(commands, offered, "every command of ctl has a tool");
     }
 
     #[test]
@@ -1498,6 +1540,21 @@ mod tests {
             -32602,
             "a modern request names its capabilities"
         );
+        let not_capabilities = request(
+            &mut server,
+            "tools/list",
+            json!({
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": MODERN_VERSIONS[0],
+                    "io.modelcontextprotocol/clientCapabilities": [],
+                },
+            }),
+        );
+        assert_eq!(
+            error(&not_capabilities),
+            -32602,
+            "capabilities are an object"
+        );
         let not_text = request(
             &mut server,
             "tools/list",
@@ -1556,6 +1613,32 @@ mod tests {
             answer(&unknown_tool.to_string()).expect("an answer")["error"]["message"],
             "Unknown tool: nope"
         );
+        let get_status = json!({ "name": "get_status" });
+        for (line, id) in [
+            (
+                json!({ "jsonrpc": "2.0", "id": true, "method": "tools/call", "params": get_status }),
+                Value::Null,
+            ),
+            (
+                json!({ "jsonrpc": "2.0", "id": null, "method": "tools/call", "params": get_status }),
+                Value::Null,
+            ),
+            (
+                json!({ "jsonrpc": "2.0", "id": 1.5, "method": "tools/call", "params": get_status }),
+                Value::Null,
+            ),
+            (
+                json!({ "jsonrpc": "1.0", "id": 5, "method": "tools/call", "params": get_status }),
+                json!(5),
+            ),
+            (
+                json!({ "id": "b", "method": "tools/call", "params": get_status }),
+                json!("b"),
+            ),
+        ] {
+            let refused = answer(&line.to_string()).expect("an answer");
+            assert_eq!((error(&refused), &refused["id"]), (-32600, &id), "{line}");
+        }
         assert!(asked.borrow().is_empty());
     }
 
@@ -1592,6 +1675,9 @@ mod tests {
             input.extend_from_slice(b"\n\n");
         }
         input.extend_from_slice(b"\xff\xfe\n");
+        input
+            .extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":\"a\xff\",\"method\":\"tools/call\",");
+        input.extend_from_slice(b"\"params\":{\"name\":\"get_usage\"}}\n");
         input.extend_from_slice(br#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#);
         let mut output = Vec::new();
         serve(&mut server, input.as_slice(), &mut output).expect("served to the end");
@@ -1601,12 +1687,17 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(line).expect("one message per line"))
             .collect();
-        assert_eq!(lines.len(), 4, "{text}");
+        assert_eq!(lines.len(), 5, "{text}");
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-11-25");
         assert_eq!(lines[1]["id"], 2);
         assert_eq!(lines[1]["result"]["isError"], false);
         assert_eq!(error(&lines[2]), -32700, "bytes that are not UTF-8");
-        assert_eq!(lines[3]["id"], 3, "a last line without a newline");
+        assert_eq!(
+            (error(&lines[3]), &lines[3]["id"]),
+            (-32700, &Value::Null),
+            "not UTF-8 inside an id: nothing runs under an id it was not given"
+        );
+        assert_eq!(lines[4]["id"], 3, "a last line without a newline");
         assert_eq!(asked.borrow().as_slice(), [(Command::Sessions, None)]);
     }
 

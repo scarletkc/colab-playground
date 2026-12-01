@@ -129,6 +129,12 @@ pub(super) fn hardware_labels() -> impl Iterator<Item = &'static str> {
         })
 }
 
+/// The commands `ctl` offers, for the test that gives each of them an MCP tool.
+#[cfg(test)]
+pub(super) fn commands() -> &'static [&'static str] {
+    &COMMANDS
+}
+
 fn hardware_choices(separator: &str) -> String {
     hardware_labels().collect::<Vec<_>>().join(separator)
 }
