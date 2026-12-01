@@ -225,8 +225,9 @@ where
         // A notification (initialized, cancelled, progress) needs no answer. A cancel cannot
         // reach a call either: calls are answered one at a time, in order.
         let id = id?;
-        // Checked before anything runs, so an answer always carries the id it answers.
-        let good_id = id.is_string() || id.is_i64() || id.is_u64();
+        // Checked before anything runs, so an answer always carries the id it answers. 1.0 is
+        // an integer too, as JSON Schema counts them, and goes back as it came.
+        let good_id = id.is_string() || id.as_f64().is_some_and(|value| value.fract() == 0.0);
         if !good_id || message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
             return Some(failed(
                 if good_id { id } else { Value::Null },
@@ -1639,6 +1640,9 @@ mod tests {
             let refused = answer(&line.to_string()).expect("an answer");
             assert_eq!((error(&refused), &refused["id"]), (-32600, &id), "{line}");
         }
+        let whole = answer(r#"{"jsonrpc":"2.0","id":2.0,"method":"ping"}"#).expect("an answer");
+        assert_eq!(whole["result"], json!({}), "{whole}");
+        assert_eq!(whole["id"], json!(2.0), "the id goes back as it came");
         assert!(asked.borrow().is_empty());
     }
 
