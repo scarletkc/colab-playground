@@ -173,8 +173,8 @@ def parse_notebook(data):
         nb = nbformat.reads(data.decode("utf-8-sig"), as_version=4)
     except Exception:  # noqa: BLE001
         if data.lstrip()[:15].lower().startswith((b"<!doctype", b"<html")):
-            raise ValueError("the link returned a web page, not a notebook; it may need a sign-in "
-                             "(share a Drive notebook with \"Anyone with the link\")") from None
+            raise ValueError("the link returned a web page, not a notebook: link to the .ipynb file itself, "
+                             "and share a notebook on Google Drive with \"Anyone with the link\"") from None
         raise ValueError("the link did not return a notebook (.ipynb)") from None
     # Cell ids, as nbformat 4.5 has them, so a cell added here is valid in the saved copy.
     return nbformat.v4.upgrade(nb)
@@ -520,8 +520,9 @@ def main():
         outputs["html_copy"] = html_path
     if params:
         outputs["parameters"] = ", ".join(params)
-    status("ready", "results", "ran %d cells in %s; the results are in %s" % (total, took, OUTPUTS),
-           progress=1.0, outputs=outputs)
+    # Nothing runs any more, but the runtime still bills: say so where the run ends.
+    status("ready", "results", "ran %d cells in %s; the results are in %s, and the runtime keeps billing "
+           "until it is stopped" % (total, took, OUTPUTS), progress=1.0, outputs=outputs)
     server.serve_forever()
 
 
