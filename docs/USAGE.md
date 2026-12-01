@@ -206,7 +206,6 @@ next start.
   [`ctl`](COMMAND_LINE.md) how to reach it; the app removes that file when it
   closes. They are in the real-mode data folder for the real backend and in the settings folder
   for demo data.
-
 - **SSH key:** port forwarding leaves `~/.ssh/config` alone and creates `~/.ssh/id_ed25519` only
   when there is neither an ed25519 nor an ECDSA key.
 
