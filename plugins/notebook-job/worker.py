@@ -59,6 +59,12 @@ def redact(text):
     return text
 
 
+def shorten(text, limit):
+    """The first `limit` characters of `text`, with the secrets hidden first:
+    a secret cut in two is no longer recognised, here or by the host."""
+    return redact(text)[:limit]
+
+
 def status(state, stage=None, message="", progress=None, outputs=None):
     if stage:
         _current_stage[0] = stage
@@ -224,9 +230,11 @@ def cell_tags(cell):
 def set_parameters(cells, params, new_cell):
     """Sets `params` in the notebook's `cells`: each value replaces the default
     of the Colab form fields with its name; the rest go into a new cell (made
-    by `new_cell(source)`) after the cell tagged ``parameters``, or at the top,
-    replacing a cell an earlier papermill run injected. Returns the names set
-    in form fields and the names set in the new cell."""
+    by `new_cell(source)`) after the cell tagged ``parameters``, or at the top.
+    A cell that an earlier papermill run injected is dropped either way, as
+    papermill does, since it could set a form field's name again after the
+    form. Returns the names set in form fields and the names set in the new
+    cell."""
     in_form = set()
     for cell in cells:
         if cell.get("cell_type") != "code":
@@ -243,8 +251,8 @@ def set_parameters(cells, params, new_cell):
         if changed:
             cell["source"] = "\n".join(lines)
     rest = [k for k in params if k not in in_form]
+    cells[:] = [c for c in cells if "injected-parameters" not in cell_tags(c)]
     if rest:
-        cells[:] = [c for c in cells if "injected-parameters" not in cell_tags(c)]
         at = next((i + 1 for i, c in enumerate(cells) if "parameters" in cell_tags(c)), 0)
         cells.insert(at, new_cell("# Parameters\n" + "\n".join("%s = %r" % (k, params[k]) for k in rest)))
     return sorted(in_form), rest
@@ -400,13 +408,13 @@ def run_cells(nb, ipynb_path):
         for n, index in enumerate(code, 1):
             first = cell_source(nb.cells[index]).strip().split("\n", 1)[0]
             status("running", "run", "cell %d of %d" % (n, total), progress=(n - 1) / total)
-            log_line("--- cell %d of %d: %s" % (n, total, first[:100]))
+            log_line("--- cell %d of %d: %s" % (n, total, shorten(first, 100)))
             try:
                 client.execute_cell(nb.cells[index], index)
             except CellExecutionError as exc:
                 flush_echo()
                 save(nb, ipynb_path)
-                fail("cell %d of %d raised %s: %s" % (n, total, exc.ename, str(exc.evalue)[:300]))
+                fail("cell %d of %d raised %s: %s" % (n, total, exc.ename, shorten(str(exc.evalue), 300)))
             except DeadKernelError:
                 save(nb, ipynb_path)
                 fail("the kernel stopped in cell %d of %d: it ran out of memory, or the cell ended it" % (n, total))
@@ -600,9 +608,11 @@ def self_test():
     top = [code("print(1)")]
     set_parameters(top, {"n": [1, "a"]}, new_cell)
     check("injected at top", [c["source"] for c in top], ["# Parameters\nn = [1, 'a']", "print(1)"])
-    kept = [code("a = 1", "injected-parameters"), code("b = 1  # @param")]
-    set_parameters(kept, {"b": 2}, new_cell)
-    check("form only keeps cells", [c["source"] for c in kept], ["a = 1", "b = 2  # @param"])
+    stale = [code("epochs = 1  # @param", "parameters"), code("epochs = 5", "injected-parameters"),
+             code("train(epochs)")]
+    check("form only result", set_parameters(stale, {"epochs": 3}, new_cell), (["epochs"], []))
+    check("form only drops the old injected cell", [c["source"] for c in stale],
+          ["epochs = 3  # @param", "train(epochs)"])
 
     lines = []
     echo = Echo(lines.append, every=10)
@@ -618,6 +628,10 @@ def self_test():
     check("duration s", duration(59), "59s")
     check("duration m", duration(61), "1m 01s")
     check("duration h", duration(3720), "1h 02m")
+
+    SECRETS.append("hf_secret")
+    check("shorten hides a secret it would cut", shorten("raised for hf_secret", 16), "raised for ***")
+    SECRETS.pop()
     print("%d checks failed" % len(failures) if failures else "OK")
     return 1 if failures else 0
 
