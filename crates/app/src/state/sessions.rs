@@ -193,6 +193,7 @@ impl AppState {
                             .collect();
                         state.sessions.runtimes = Load::Ready(view);
                         state.drop_gone_run_target();
+                        state.reattach_run(cx);
                     }
                     Err(error) => {
                         log::warn!("sessions: listing failed: {error}");

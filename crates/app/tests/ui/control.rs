@@ -318,6 +318,7 @@ fn a_name_a_session_and_a_runtime_started_with_the_cli_share_names_neither(
         cli_name: None,
         accelerator: Accelerator::A100,
         managed: true,
+        run: None,
     });
     let mut app = TestApp::with(cx, changes_allowed(CHANGES_ALLOWED, scenario));
     on_sessions(&mut app);

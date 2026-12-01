@@ -15,9 +15,10 @@ stay where they are (see [Where things are stored](#where-things-are-stored)).
   not code-signed, so SmartScreen may say "Windows protected your PC": click **More info**, then
   **Run anyway**.
 - **Linux x64:** unpack `colab-playground-x86_64-unknown-linux-gnu.tar.gz` (`tar -xzf <file>`) and
-  run `colab-playground` in the folder it creates. It needs glibc 2.35 or newer (for example
-  Ubuntu 22.04 or Debian 12 and later) and libraries a desktop installation already has: libxcb,
-  libxkbcommon and libxkbcommon-x11.
+  run `colab-playground` in the folder it creates, or
+  [add it to the applications menu](#add-it-to-the-applications-menu-on-linux). It needs glibc
+  2.35 or newer (for example Ubuntu 22.04 or Debian 12 and later) and libraries a desktop
+  installation already has: libxcb, libxkbcommon and libxkbcommon-x11.
 - **macOS 11 or later on Apple silicon:** unzip `colab-playground-aarch64-apple-darwin.zip` and
   move `Colab Playground.app` to Applications (opened where it was unzipped, it cannot update
   itself). It is not notarised by Apple, so macOS refuses the first launch: try to open it once,
@@ -31,6 +32,30 @@ stay where they are (see [Where things are stored](#where-things-are-stored)).
 
 A download is a release build without demo data: it always uses the real Colab CLI (see
 [Build and run](#build-and-run)), so the real-mode requirements below apply.
+
+### Add it to the applications menu on Linux
+
+The folder's `share` holds a launcher entry and the icon in several sizes, laid out as in
+`~/.local/share`. Copied there, they put Colab Playground in the applications menu, and give its
+window the app's icon in the dock, taskbar and window switcher instead of a generic one. Put the
+folder where it is going to stay, then run, in the folder:
+
+```sh
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
+mkdir -p "$data" && cp -R share/. "$data/"
+sed -i "s|^Exec=.*|Exec=\"$PWD/colab-playground\"|" "$data/applications/colab-playground.desktop"
+```
+
+- The entry starts the program by its full path. Updates keep it working, because they put the
+  new version at the same path. After moving the folder, run the commands again in its new place.
+- If the folder's path contains `"`, `` ` ``, `$`, `\`, `%`, `&` or `|`, move the folder first:
+  the commands do not escape these characters.
+- A folder downloaded before the launcher entry was added has no `share`, even once it has
+  updated itself: an update replaces the program and the documents beside it, and adds nothing.
+  Take `share` from the latest release's archive, in the folder:
+  `tar -xzf <file> --strip-components=1 colab-playground-x86_64-unknown-linux-gnu/share`.
+- To remove the entry and the icons, with `data` set as above:
+  `rm "$data/applications/colab-playground.desktop" "$data"/icons/hicolor/*/apps/colab-playground.png`.
 
 ## Updates
 
@@ -128,8 +153,10 @@ cargo run -p colab-playground -- --mock-scenario signed-out --mock-fail cli-miss
 
 - `--mock-scenario demo` (default): two accounts; on the active one an A100 session, a T4 session
   and a runtime "opened in the browser"; one runtime on the second account.
-  `single`: one account, nothing running. `outside`: one account with a runtime started with the
-  Colab CLI and one opened in the browser. `signed-out`: first run, no account.
+  `single`: one account, nothing running. `left-running`: one account and a deployment the app
+  started before it was last closed, which it picks up again. `outside`: one account with a
+  runtime started with the Colab CLI and one opened in the browser. `signed-out`: first run, no
+  account.
 - `--mock-fail a,b,…` injects failures: `cli-missing`, `install-fails`, `install-off-path` (the
   install succeeds but `colab` is still not found, as when it lands in a folder outside `PATH`;
   add `cli-missing`), `keyring`, `usage-fails`,
