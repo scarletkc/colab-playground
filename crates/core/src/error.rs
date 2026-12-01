@@ -95,11 +95,11 @@ pub enum ErrorKind {
     PluginNotFound,
     /// A plugin run reported `failed`. Params: `stage`, `message`.
     PluginRunFailed,
+    /// A plugin's endpoint did not answer its health probe.
+    HealthCheckFailed,
     /// Code run on a runtime exited with a code other than 0 (param: `exit_code`), or ended
     /// without one ([`crate::backend::Backend::poll_code`]).
     CodeFailed,
-    /// A plugin's endpoint did not answer its health probe.
-    HealthCheckFailed,
     /// `git clone` failed. Param: `url`.
     GitFailed,
     /// Installing the CLI failed. Param: `exit_code`.

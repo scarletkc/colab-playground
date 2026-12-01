@@ -1901,6 +1901,109 @@ impl Backend for MockBackend {
         self.w().plugins.remove_failed(folder)
     }
 
+    fn start_code(
+        &self,
+        target: &RuntimeRef,
+        language: CodeLanguage,
+        code: &str,
+        cancel: &CancelToken,
+    ) -> Result<CodeRun> {
+        self.require_active(&target.account)?;
+        let session = target
+            .name
+            .clone()
+            .ok_or_else(|| Error::invalid("name", "the session has no local name"))?;
+        if self.w().runtime(&target.account, &session).is_none() {
+            return Err(Error::new(ErrorKind::SessionGone).with("session", &session));
+        }
+        self.step(cancel)?;
+        let id = format!("code-{}", &crate::accounts::nonce()[..8]);
+        let language = match language {
+            CodeLanguage::Python => "Python",
+            CodeLanguage::Bash => "Bash",
+        };
+        let run = MCodeRun {
+            account: target.account.clone(),
+            session: session.clone(),
+            started_at: self.now_(),
+            output: format!(
+                "[mock] {} line(s) of {language} started on {session}\n",
+                code.lines().count()
+            ),
+            ended: None,
+        };
+        self.w().code_runs.insert(id.clone(), run);
+        Ok(CodeRun {
+            runtime: target.clone(),
+            session,
+            dir: crate::vm::code_dir(&id),
+            id,
+        })
+    }
+
+    fn poll_code(&self, run: &CodeRun, offset: u64, cancel: &CancelToken) -> Result<CodePoll> {
+        self.require_active(&run.runtime.account)?;
+        self.step(cancel)?;
+        let now = self.now_();
+        let mut w = self.w();
+        if w.runtime(&run.runtime.account, &run.session).is_none() {
+            return Err(Error::new(ErrorKind::SessionGone).with("session", &run.session));
+        }
+        let fails = w.failures.code_fails;
+        let code = w
+            .code_runs
+            .get_mut(&run.id)
+            .filter(|code| code.account == run.runtime.account && code.session == run.session)
+            .ok_or_else(|| {
+                Error::new(ErrorKind::CodeFailed).detail("its folder on the runtime is gone")
+            })?;
+        if code.ended.is_none() {
+            let ran = now.duration_since(code.started_at).unwrap_or_default();
+            if ran < MOCK_CODE_RUN {
+                code.output
+                    .push_str(&format!("[mock] running for {} s\n", ran.as_secs()));
+            } else if fails {
+                code.output.push_str(
+                    "Traceback (most recent call last):\n  File \"/content/code.py\", line 1, \
+                     in <module>\nRuntimeError: simulated failure\n",
+                );
+                code.ended = Some(Some(1));
+            } else {
+                code.output.push_str("[mock] done\n");
+                code.ended = Some(Some(0));
+            }
+        }
+        let size = code.output.len() as u64;
+        Ok(CodePoll {
+            output: code
+                .output
+                .get(offset.min(size) as usize..)
+                .unwrap_or_default()
+                .to_owned(),
+            offset: size,
+            size,
+            skipped: 0,
+            running: code.ended.is_none(),
+            exit_code: code.ended.flatten(),
+        })
+    }
+
+    fn stop_code(&self, run: &CodeRun, cancel: &CancelToken) -> Result<bool> {
+        self.require_active(&run.runtime.account)?;
+        self.step(cancel)?;
+        let mut w = self.w();
+        if w.runtime(&run.runtime.account, &run.session).is_none() {
+            return Err(Error::new(ErrorKind::SessionGone).with("session", &run.session));
+        }
+        Ok(match w.code_runs.get_mut(&run.id) {
+            Some(code) if code.ended.is_none() => {
+                code.ended = Some(None);
+                true
+            }
+            _ => false,
+        })
+    }
+
     fn run_plugin(
         &self,
         spec: PluginRunSpec,
@@ -2059,109 +2162,6 @@ impl Backend for MockBackend {
             run_id,
             status,
             endpoints,
-        })
-    }
-
-    fn start_code(
-        &self,
-        target: &RuntimeRef,
-        language: CodeLanguage,
-        code: &str,
-        cancel: &CancelToken,
-    ) -> Result<CodeRun> {
-        self.require_active(&target.account)?;
-        let session = target
-            .name
-            .clone()
-            .ok_or_else(|| Error::invalid("name", "the session has no local name"))?;
-        if self.w().runtime(&target.account, &session).is_none() {
-            return Err(Error::new(ErrorKind::SessionGone).with("session", &session));
-        }
-        self.step(cancel)?;
-        let id = format!("code-{}", &crate::accounts::nonce()[..8]);
-        let language = match language {
-            CodeLanguage::Python => "Python",
-            CodeLanguage::Bash => "Bash",
-        };
-        let run = MCodeRun {
-            account: target.account.clone(),
-            session: session.clone(),
-            started_at: self.now_(),
-            output: format!(
-                "[mock] {} line(s) of {language} started on {session}\n",
-                code.lines().count()
-            ),
-            ended: None,
-        };
-        self.w().code_runs.insert(id.clone(), run);
-        Ok(CodeRun {
-            runtime: target.clone(),
-            session,
-            dir: crate::vm::code_dir(&id),
-            id,
-        })
-    }
-
-    fn poll_code(&self, run: &CodeRun, offset: u64, cancel: &CancelToken) -> Result<CodePoll> {
-        self.require_active(&run.runtime.account)?;
-        self.step(cancel)?;
-        let now = self.now_();
-        let mut w = self.w();
-        if w.runtime(&run.runtime.account, &run.session).is_none() {
-            return Err(Error::new(ErrorKind::SessionGone).with("session", &run.session));
-        }
-        let fails = w.failures.code_fails;
-        let code = w
-            .code_runs
-            .get_mut(&run.id)
-            .filter(|code| code.account == run.runtime.account && code.session == run.session)
-            .ok_or_else(|| {
-                Error::new(ErrorKind::CodeFailed).detail("its folder on the runtime is gone")
-            })?;
-        if code.ended.is_none() {
-            let ran = now.duration_since(code.started_at).unwrap_or_default();
-            if ran < MOCK_CODE_RUN {
-                code.output
-                    .push_str(&format!("[mock] running for {} s\n", ran.as_secs()));
-            } else if fails {
-                code.output.push_str(
-                    "Traceback (most recent call last):\n  File \"/content/code.py\", line 1, \
-                     in <module>\nRuntimeError: simulated failure\n",
-                );
-                code.ended = Some(Some(1));
-            } else {
-                code.output.push_str("[mock] done\n");
-                code.ended = Some(Some(0));
-            }
-        }
-        let size = code.output.len() as u64;
-        Ok(CodePoll {
-            output: code
-                .output
-                .get(offset.min(size) as usize..)
-                .unwrap_or_default()
-                .to_owned(),
-            offset: size,
-            size,
-            skipped: 0,
-            running: code.ended.is_none(),
-            exit_code: code.ended.flatten(),
-        })
-    }
-
-    fn stop_code(&self, run: &CodeRun, cancel: &CancelToken) -> Result<bool> {
-        self.require_active(&run.runtime.account)?;
-        self.step(cancel)?;
-        let mut w = self.w();
-        if w.runtime(&run.runtime.account, &run.session).is_none() {
-            return Err(Error::new(ErrorKind::SessionGone).with("session", &run.session));
-        }
-        Ok(match w.code_runs.get_mut(&run.id) {
-            Some(code) if code.ended.is_none() => {
-                code.ended = Some(None);
-                true
-            }
-            _ => false,
         })
     }
 
