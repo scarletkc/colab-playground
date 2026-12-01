@@ -733,10 +733,16 @@ pub struct PluginPreview {
 
 /// Bundled plugins: (manifest, script bytes).
 pub fn bundled() -> Vec<(&'static str, &'static [u8])> {
-    vec![(
-        include_str!("../../../plugins/llama-cpp/plugin.toml"),
-        include_bytes!("../../../plugins/llama-cpp/worker.py"),
-    )]
+    vec![
+        (
+            include_str!("../../../plugins/llama-cpp/plugin.toml"),
+            include_bytes!("../../../plugins/llama-cpp/worker.py"),
+        ),
+        (
+            include_str!("../../../plugins/notebook-job/plugin.toml"),
+            include_bytes!("../../../plugins/notebook-job/worker.py"),
+        ),
+    ]
 }
 
 /// Reads and validates a plugin directory (no symlinked or oversized files,
@@ -1256,6 +1262,22 @@ script = "main.py"
         }
         let ep = &p.manifest.endpoints[0];
         assert_eq!(ep.port_input.as_deref(), Some("port"));
+    }
+
+    #[test]
+    fn bundled_notebook_job_manifest_is_valid() {
+        let store = PluginStore::load(None, None).unwrap();
+        let p = store.get("notebook-job").expect("bundled plugin");
+        assert_eq!(p.source, PluginSource::Bundled);
+        assert!(p.manifest.needs.contains(&Capability::HfToken));
+        // The worker writes the executed notebook there and serves that folder.
+        assert_eq!(p.manifest.keep[0].path, "/content/outputs");
+        for tag in ["zh-CN", "zh-TW", "ja-JP", "ko-KR"] {
+            assert_ne!(p.manifest.name.get(tag), p.manifest.name.get("en"), "{tag}");
+        }
+        let ep = &p.manifest.endpoints[0];
+        assert_eq!(ep.port_input.as_deref(), Some("port"));
+        assert_eq!(ep.health.as_deref(), Some("/health"));
     }
 
     #[test]
