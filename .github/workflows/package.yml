@@ -143,14 +143,20 @@ jobs:
           install -m 644 LICENSE README.md "$stage/"
           # The launcher entry and the icon, laid out as under ~/.local/share, where the commands
           # in docs/USAGE.md copy them. The icon in every size export.py renders up to 512: the
-          # hicolor theme has no larger folder.
-          install -D -m 644 assets/linux/colab-playground.desktop \
-            "$stage/share/applications/colab-playground.desktop"
-          desktop-file-validate "$stage/share/applications/colab-playground.desktop"
-          for size in 16 24 32 48 64 128 256 512; do
-            install -D -m 644 "assets/icon/png/icon-$size.png" \
-              "$stage/share/icons/hicolor/${size}x$size/apps/colab-playground.png"
-          done
+          # hicolor theme has no larger folder. A release tagged before the entry existed has none:
+          # rebuilt by hand, it keeps the archive it shipped with. Any later tree has the entry,
+          # or a unit test fails.
+          if [ -f assets/linux/colab-playground.desktop ]; then
+            install -D -m 644 assets/linux/colab-playground.desktop \
+              "$stage/share/applications/colab-playground.desktop"
+            desktop-file-validate "$stage/share/applications/colab-playground.desktop"
+            for size in 16 24 32 48 64 128 256 512; do
+              install -D -m 644 "assets/icon/png/icon-$size.png" \
+                "$stage/share/icons/hicolor/${size}x$size/apps/colab-playground.png"
+            done
+          else
+            echo "::notice::This release predates the launcher entry, so its archive has no share folder, as it shipped."
+          fi
           tar -C "$RUNNER_TEMP" --owner=0 --group=0 --numeric-owner -czf "dist/$BASE.tar.gz" "$BASE"
           # A browser download drops the executable bit; the archive must carry it. The listing is
           # read once into a variable: grep -q stops at its first match, which would break a pipe
