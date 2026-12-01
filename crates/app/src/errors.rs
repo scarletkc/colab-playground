@@ -181,10 +181,10 @@ mod tests {
             ErrorKind::LoginInvalidCode,
             ErrorKind::InstallFailed,
             ErrorKind::UnsupportedCliVersion,
+            ErrorKind::HasAutoStop,
             ErrorKind::UpdateUnverified,
             ErrorKind::UpdateUnavailable,
             ErrorKind::ExtensionNotDue,
-            ErrorKind::HasAutoStop,
             ErrorKind::Other,
         ];
         for kind in kinds {
