@@ -63,10 +63,6 @@ impl TunnelSpec {
         }
         Ok(())
     }
-
-    pub fn local_url(&self) -> String {
-        format!("http://127.0.0.1:{}", self.local_port)
-    }
 }
 
 /// The path goes into an HTTP request line as it is, which a space or a control character would
