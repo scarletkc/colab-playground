@@ -438,22 +438,23 @@ Changing things:
   error together in one file on the runtime. It keeps running until it ends, is cancelled or its
   runtime stops, also when `ctl` is stopped or the app quits. Code that runs can change anything on
   its runtime, even end what stops the runtime on time with the app closed; the stops that the app
-  makes itself while it runs still hold. The idle stop does not count code that runs as activity,
-  only a busy GPU: a runtime whose code leaves the GPU unused for longer than the idle stop is
-  stopped with the code. The code, and the output the app reads, also go into the Colab CLI's local
-  history of the runtime, as with any `colab exec`. The preview holds `runtime` (as in `sessions`),
-  `language` (`python` or `bash`), `code_bytes` and `working_dir`. The operation has `runtime`
-  (`id`, `label`), `language`, `code_bytes`, `output_file` (the file on the runtime with all of the
-  output; `null` until the code runs), `output` (the end of the output read so far, at most 64
-  KiB), `output_skipped_bytes` (how much output comes before that) and `exit_code` (`null` while
-  the code runs, and when something ended it). The app reads the output every 5 seconds and follows
-  at most 4 runs at once. The operation ends `succeeded` when the code exits with 0, and `failed`
-  with the error `code_failed` (with `exit_code` in its `params`) when it exits with another code
-  or something on the runtime ends it. It also ends `failed` with the error that stopped the app
-  from following it: `session_gone` when the runtime stopped, `account_not_active` after a switch
-  to another account, in the window or with `switch-account`, or Colab's error after several asks
-  in a row failed. The code may then still run, and `output_file` keeps what it writes. `ctl`
-  itself exits 0 whatever the code exits with.
+  makes itself while it runs still hold. It can read anything there too, and its output comes back
+  as it wrote it, with nothing masked: a token it prints is in the answer. The idle stop does not
+  count code that runs as activity, only a busy GPU: a runtime whose code leaves the GPU unused for
+  longer than the idle stop is stopped with the code. The code, and the output the app reads, also
+  go into the Colab CLI's local history of the runtime, as with any `colab exec`. The preview holds
+  `runtime` (as in `sessions`), `language` (`python` or `bash`), `code_bytes` and `working_dir`.
+  The operation has `runtime` (`id`, `label`), `language`, `code_bytes`, `output_file` (the file on
+  the runtime with all of the output; `null` until the code runs), `output` (the end of the output
+  read so far, at most 64 KiB), `output_skipped_bytes` (how much output comes before that) and
+  `exit_code` (`null` while the code runs, and when something ended it). The app reads the output
+  every 5 seconds and follows at most 4 runs at once. The operation ends `succeeded` when the code
+  exits with 0, and `failed` with the error `code_failed` (with `exit_code` in its `params`) when
+  it exits with another code or something on the runtime ends it. It also ends `failed` with the
+  error that stopped the app from following it: `session_gone` when the runtime stopped,
+  `account_not_active` after a switch to another account, in the window or with `switch-account`,
+  or Colab's error after several asks in a row failed. The code may then still run, and
+  `output_file` keeps what it writes. `ctl` itself exits 0 whatever the code exits with.
 - **`refresh`** fetches the usage of every saved account and lists their runtimes again, as the
   window's refresh does. While the app manages runtimes, the cost-guard round that comes with it
   stops any of them that crossed one of its limits, as the rounds the app runs on its own do;

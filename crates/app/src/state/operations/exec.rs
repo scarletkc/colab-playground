@@ -100,6 +100,10 @@ impl Exec {
     fn polled(&mut self, result: Result<CodePoll, Error>) -> Next {
         let poll = match result {
             Ok(poll) => poll,
+            // A cancel asked while this poll ran still goes out before a failure that cannot
+            // pass ends the operation: the stop may still reach the code, and its answer tells
+            // how the operation ends.
+            Err(error) if self.stop == Stop::Asked && !passes(&error) => return Next::Now,
             Err(error) => return self.failed(error),
         };
         self.failed_asks = 0;
@@ -150,15 +154,7 @@ impl Exec {
     /// [`FAILED_ASKS`] in a row. The code may still run; the operation tells where its output is.
     fn failed(&mut self, error: Error) -> Next {
         self.failed_asks += 1;
-        let passing = matches!(
-            error.kind,
-            ErrorKind::ConnectionLost
-                | ErrorKind::ExecTimeout
-                | ErrorKind::Parse
-                | ErrorKind::Busy
-                | ErrorKind::Timeout
-        );
-        if passing && self.failed_asks < FAILED_ASKS {
+        if passes(&error) && self.failed_asks < FAILED_ASKS {
             Next::Wait
         } else {
             Next::End(Err(error))
@@ -206,6 +202,18 @@ impl Exec {
             exit_code: self.exit_code,
         }
     }
+}
+
+/// Whether an ask that failed this way can go through when it is asked again.
+fn passes(error: &Error) -> bool {
+    matches!(
+        error.kind,
+        ErrorKind::ConnectionLost
+            | ErrorKind::ExecTimeout
+            | ErrorKind::Parse
+            | ErrorKind::Busy
+            | ErrorKind::Timeout
+    )
 }
 
 /// What `exec` would run, and where.
@@ -569,6 +577,36 @@ mod tests {
             code.skipped,
             10 + (long.len() - code.output.len()) as u64,
             "what is left out is counted"
+        );
+    }
+
+    #[test]
+    fn a_cancel_asked_while_a_poll_fails_for_good_still_goes_out() {
+        for (kind, end) in [
+            // The runtime is gone, and the code with it.
+            (ErrorKind::SessionGone, ErrorKind::Cancelled),
+            // The stop cannot reach the code either, which may still run.
+            (ErrorKind::AccountNotActive, ErrorKind::AccountNotActive),
+        ] {
+            let mut code = exec();
+            code.stop = Stop::Asked;
+            assert_eq!(
+                code.polled(Err(Error::new(kind))),
+                Next::Now,
+                "{kind:?}: the stop goes out first"
+            );
+            assert_eq!(
+                code.stopped(Err(Error::new(kind))),
+                Next::End(Err(Error::new(end))),
+                "{kind:?}"
+            );
+        }
+        let mut code = exec();
+        code.stop = Stop::Asked;
+        assert_eq!(
+            code.polled(Err(Error::new(ErrorKind::ConnectionLost))),
+            Next::Wait,
+            "one that can pass waits for the next tick, which sends the stop"
         );
     }
 

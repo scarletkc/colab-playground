@@ -136,7 +136,9 @@ Properties the code must keep. A change that breaks one is wrong even if every t
 - **The control endpoint is reachable only from this computer and only by this user, and never
   returns a secret.** It listens on loopback only. A request without the owner's token, which is
   kept in a file only the user can read, gets nothing. The token is never on a command line or in
-  a log. Answers hold what the window shows, never a token, key or password.
+  a log. Answers hold what the window shows, never a token, key or password. The output of code
+  that `exec` runs comes back as the code wrote it: that code can read anything on its runtime,
+  and what it prints is up to whoever runs it.
 - **The command line changes things only through the window's own paths, and only when
   allowed.** Allowing it to read never allows it to change anything. A command that changes
   something answers with what it would do and changes nothing unless `--yes` is given. No option
