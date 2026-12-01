@@ -23,11 +23,10 @@ use crate::tunnel::{TunnelEvent, TunnelId, TunnelInfo, TunnelSpec, TunnelState};
 use crate::updater::{Installed, SelfUpdate, Unsupported, UpdateProgress};
 use crate::usage::poll_due;
 
-use super::login::MockLoginFlow;
 use super::provisioning::MockOps;
 use super::{
-    MCodeRun, MOCK_CODE_RUN, MOCK_UPDATE_SIZE, MOCK_UPDATE_STEPS, MockBackend, MockLoginFailure,
-    catalog, mock_app_folder, mock_listing,
+    MCodeRun, MOCK_CODE_RUN, MOCK_UPDATE_SIZE, MOCK_UPDATE_STEPS, MockBackend, catalog,
+    mock_app_folder, mock_listing,
 };
 
 impl Backend for MockBackend {
@@ -155,30 +154,7 @@ impl Backend for MockBackend {
     }
 
     fn begin_add_account(&self, cancel: &CancelToken) -> Result<Box<dyn LoginFlow>> {
-        self.ready()?;
-        self.step(cancel)?;
-        let now = self.now_();
-        {
-            let mut w = self.w();
-            if w.pending_add.is_some() {
-                return Err(Error::new(ErrorKind::AddInProgress));
-            }
-            if w.failures.login == Some(MockLoginFailure::CancelledBeforeUrl) {
-                return Err(Error::new(ErrorKind::LoginCancelled));
-            }
-            // Like the real backend: save an unsaved credential first, then
-            // back up and clear the slot while the flow is alive.
-            w.adopt_unadopted(now);
-            let previous = w.active.take();
-            w.pending_add = Some(previous);
-            w.login_live = true;
-            w.tunnels.clear();
-        }
-        Ok(Box::new(MockLoginFlow {
-            finished: false,
-            m: self.clone(),
-            url: "https://accounts.google.com/o/oauth2/auth?client_id=mock&redirect_uri=https%3A%2F%2Fsdk.cloud.google.com%2Fapplicationdefaultauthcode.html".into(),
-        }))
+        self.begin_login(cancel)
     }
 
     fn switch_impact(&self, to: &AccountId) -> Result<SwitchImpact> {

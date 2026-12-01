@@ -2,21 +2,17 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::atomic::Ordering;
-use std::sync::mpsc::RecvTimeoutError;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
-use crate::accounts::{
-    Account, AccountId, AccountsView, RemoteAssignment, auth_url_from_line, classify_login_failure,
-};
+use crate::accounts::{Account, AccountId, AccountsView, RemoteAssignment};
 use crate::backend::*;
-use crate::cli::{Cli, CliCommand};
+use crate::cli::Cli;
 use crate::clock::CancelToken;
 use crate::defaults::Defaults;
 use crate::error::{Error, ErrorKind, Result};
 use crate::guard::{Decision, SpendMeter, evaluate};
 use crate::hf::{HfClient, HfModel};
-use crate::host::{Host, Line, LineAction, ProbeReport, ScriptRequest, Stream, tail};
+use crate::host::{Host, Line, LineAction, ProbeReport, ScriptRequest, tail};
 use crate::plugins::{
     Capability, PluginInfo, PluginList, PluginOrigin, PluginPreview, clone_git, discard_preview,
     resolve_endpoints, resolve_inputs,
@@ -30,7 +26,6 @@ use crate::usage::poll_due;
 use crate::vm::{self};
 use crate::watchdog;
 
-use super::login::RealLoginFlow;
 use super::runs::ends_run;
 use super::slot::slot_write;
 use super::{Inner, RealBackend, SLOT_TIMEOUT};
@@ -172,74 +167,7 @@ impl Backend for RealBackend {
     }
 
     fn begin_add_account(&self, cancel: &CancelToken) -> Result<Box<dyn LoginFlow>> {
-        if self.inner.login_active.swap(true, Ordering::SeqCst) {
-            return Err(Error::new(ErrorKind::AddInProgress));
-        }
-        let start = || -> Result<Box<dyn LoginFlow>> {
-            let guard = slot_write(&self.inner.slot, SLOT_TIMEOUT)?;
-            for t in self.inner.tunnels.list() {
-                let _ = self.inner.tunnels.close(t.id);
-            }
-            let helper = self.inner.helper()?;
-            let status = helper.status(&self.inner.known(), cancel)?;
-            if status.has_token && status.matches.is_none() {
-                self.inner.adopt_locked(cancel)?;
-            }
-            helper.begin_add(&self.inner.known(), cancel)?;
-            self.inner.st().active_known = false;
-            let cli = self.inner.cli()?;
-            let req = cli.request(None, &CliCommand::Whoami)?.stdin_pipe();
-            let mut flow = RealLoginFlow {
-                inner: self.inner.clone(),
-                child: None,
-                url: String::new(),
-                new_id: AccountId::generate(),
-                finished: false,
-                _guard: guard,
-            };
-            let mut child = match self.inner.cfg.host.spawn(req) {
-                Ok(c) => c,
-                Err(e) => {
-                    let _ = flow.rollback();
-                    return Err(e);
-                }
-            };
-            let deadline = Instant::now() + Duration::from_secs(90);
-            let mut err = Vec::new();
-            loop {
-                if cancel.is_cancelled() {
-                    flow.child = Some(child);
-                    let _ = flow.rollback();
-                    return Err(Error::cancelled());
-                }
-                match child.recv_line(Duration::from_millis(100)) {
-                    Ok(l) => {
-                        if let Some(url) = (l.stream == Stream::Stderr)
-                            .then(|| auth_url_from_line(&l.text))
-                            .flatten()
-                        {
-                            flow.url = url;
-                            flow.child = Some(child);
-                            return Ok(Box::new(flow));
-                        }
-                        err.push(l.text);
-                    }
-                    Err(RecvTimeoutError::Disconnected) => break,
-                    Err(RecvTimeoutError::Timeout) => {}
-                }
-                if Instant::now() > deadline {
-                    break;
-                }
-            }
-            child.kill();
-            let _ = flow.rollback();
-            Err(classify_login_failure("", &err.join("\n")))
-        };
-        let r = start();
-        if r.is_err() {
-            self.inner.login_active.store(false, Ordering::SeqCst);
-        }
-        r
+        self.begin_login(cancel)
     }
 
     fn switch_impact(&self, to: &AccountId) -> Result<SwitchImpact> {

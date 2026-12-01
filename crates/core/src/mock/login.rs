@@ -7,10 +7,40 @@ use crate::error::{Error, ErrorKind, Result};
 
 use super::{MAccount, MockBackend, MockLoginFailure};
 
-pub(super) struct MockLoginFlow {
-    pub(super) m: MockBackend,
-    pub(super) url: String,
-    pub(super) finished: bool,
+struct MockLoginFlow {
+    m: MockBackend,
+    url: String,
+    finished: bool,
+}
+
+impl MockBackend {
+    /// [`Backend::begin_add_account`] on the simulated world.
+    pub(super) fn begin_login(&self, cancel: &CancelToken) -> Result<Box<dyn LoginFlow>> {
+        self.ready()?;
+        self.step(cancel)?;
+        let now = self.now_();
+        {
+            let mut w = self.w();
+            if w.pending_add.is_some() {
+                return Err(Error::new(ErrorKind::AddInProgress));
+            }
+            if w.failures.login == Some(MockLoginFailure::CancelledBeforeUrl) {
+                return Err(Error::new(ErrorKind::LoginCancelled));
+            }
+            // Like the real backend: save an unsaved credential first, then
+            // back up and clear the slot while the flow is alive.
+            w.adopt_unadopted(now);
+            let previous = w.active.take();
+            w.pending_add = Some(previous);
+            w.login_live = true;
+            w.tunnels.clear();
+        }
+        Ok(Box::new(MockLoginFlow {
+            finished: false,
+            m: self.clone(),
+            url: "https://accounts.google.com/o/oauth2/auth?client_id=mock&redirect_uri=https%3A%2F%2Fsdk.cloud.google.com%2Fapplicationdefaultauthcode.html".into(),
+        }))
+    }
 }
 
 impl Drop for MockLoginFlow {
