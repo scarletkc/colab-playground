@@ -19,16 +19,16 @@ import fake_common  # noqa: E402
 fake_common.install_fake_modules()
 
 args = sys.argv[1:]
-# Only the account helper is started without `-P`; the shim's module path does not depend on it.
-helper = args[:1] != ["-P"]
-if not helper:
+# A ProxyCommand passes `-P` first; the shim's module path does not depend on it.
+if args[:1] == ["-P"]:
     args = args[1:]
 if len(args) < 2 or args[0] != "-c":
     sys.stderr.write("fake python: only `[-P] -c CODE` is supported\n")
     sys.exit(2)
-if helper and len(args) > 2:
-    fake_common.helper_op(args[2], args[3:])
 
 code = args[1]
+# The account helper's loader names the source it compiles, and the operation comes next.
+if "account_helper.py" in code and len(args) > 2:
+    fake_common.helper_op(args[2], args[3:])
 sys.argv = ["-c"] + args[2:]
 exec(compile(code, "<string>", "exec"), {"__name__": "__main__"})
