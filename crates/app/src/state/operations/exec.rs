@@ -1,12 +1,11 @@
 //! `exec`: code run on a runtime, followed until it ends.
 //!
-//! The backend starts the code as a process of its own on the runtime and returns at once. The
-//! app then asks, every [`CODE_POLL`], what the code wrote and whether it still runs, each ask a
-//! short backend call of its own, so no thread of the app waits on the code however long it
-//! runs. Nor does the code wait on the app: it keeps running when the app quits, with its whole
-//! output in its folder on the runtime. The operation keeps the end of the output and the exit
-//! code; one that is not 0 fails it. Cancelling it stops the code and what the code started in
-//! its process group.
+//! The code runs as a process of its own, followed with short backend calls, never inside one
+//! `colab exec` that waits for it: the runtime's kernel runs one cell at a time, so code waiting
+//! in it would hold up every other call to that runtime, the app's own included, and a long call
+//! can end in a lost connection (`docs/COLAB_NOTES.md`, "`colab exec`"). So no thread of the app
+//! waits on the code however long it runs, and the code does not depend on the app either: it
+//! keeps running when the app quits, with its whole output in its folder on the runtime.
 
 use std::time::Duration;
 
