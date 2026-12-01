@@ -59,8 +59,9 @@ the change would cost or end. A runtime bills the user's compute units until it 
 limits set in the app apply to every runtime started here. A change answers at once with an \
 operation to follow with get_operation.";
 
-const RUNTIME: &str = "A session name or an endpoint (id.name or id.endpoint in list_runtimes). \
-A runtime opened in the browser has no name: name it by its endpoint.";
+const RUNTIME: &str = "A session name, a name in the Colab CLI or an endpoint (id.name, the label \
+of a runtime started with the Colab CLI, or id.endpoint in list_runtimes). A runtime opened in the \
+browser has no name: name it by its endpoint.";
 const ACCOUNT: &str =
     "The email or id of the runtime's account, for a name that more than one account has.";
 const OPERATION_ID: &str = "The operation's id, as the tool that began it answered.";
@@ -1118,6 +1119,18 @@ mod tests {
                     runtime: "m-mock-1f2e".into(),
                     account: Some("lin@example.com".into()),
                     yes: false,
+                })
+                .into(),
+            ),
+            (
+                // A name the Colab CLI took can start with `-`: `ctl` needs `--` before it, a
+                // tool call does not.
+                "stop_runtime",
+                json!({ "runtime": "-train", "yes": true }),
+                Command::Stop(StopArgs {
+                    runtime: "-train".into(),
+                    account: None,
+                    yes: true,
                 })
                 .into(),
             ),
