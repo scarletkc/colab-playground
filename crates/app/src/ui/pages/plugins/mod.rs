@@ -37,6 +37,13 @@ pub use run::{
 
 /// Selector of the install source's Check button.
 pub const INSTALL_CHECK: &str = "plugin-check";
+/// Selector of the link to the list of community plugins.
+pub const COMMUNITY_LINK: &str = "plugin-community";
+/// Released apps keep opening this path on `main`, so the list must stay where it is.
+pub const COMMUNITY_PLUGINS_PAGE: &str = concat!(
+    env!("CARGO_PKG_REPOSITORY"),
+    "/blob/main/docs/COMMUNITY_PLUGINS.md"
+);
 /// Selector of a plugin's card: `plugin <id>`.
 pub fn plugin_selector(id: &str) -> String {
     format!("plugin {id}")
@@ -355,7 +362,15 @@ fn install_card(
     Card::new()
         .header(
             CardHeader::new(tr(cx, keys::PLUGIN_INSTALL_TITLE))
-                .description(tr(cx, keys::PLUGIN_INSTALL_HINT)),
+                .description(tr(cx, keys::PLUGIN_INSTALL_HINT))
+                .action(tagged(
+                    COMMUNITY_LINK,
+                    Button::new(COMMUNITY_LINK, tr(cx, keys::PLUGIN_COMMUNITY))
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm)
+                        .icon(IconName::ExternalLink)
+                        .on_click(|_, _, cx| cx.open_url(COMMUNITY_PLUGINS_PAGE)),
+                )),
         )
         .child(
             div()
