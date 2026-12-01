@@ -1,5 +1,5 @@
-//! Plugin runs: starting a plugin on a runtime, following it until it ends, and keeping its
-//! secrets out of the Colab CLI's history.
+//! Plugin runs: starting a plugin on a runtime, following it until it ends, and scrubbing its
+//! secrets from the Colab CLI's history as a best effort (a failure is a warning in the run log).
 
 use std::time::Duration;
 
