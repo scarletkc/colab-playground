@@ -214,10 +214,10 @@ next start.
 
 Closing the window leaves the app running with its icon in the system tray (the menu bar on
 macOS): port forwards stay open, the spending cap and the balance floor are still checked, and
-[`ctl`](#control-from-the-command-line) still answers. Runtimes keep billing as they would with the
-window open. The icon's menu opens the window again as you left it, and so does starting the app
-again or, on macOS, clicking its Dock icon; on Windows a left click on the icon opens it too. Only
-a secret you were typing has to be typed again.
+[`ctl`](#control-from-the-command-line) and [`mcp`](#control-from-an-mcp-client) still answer.
+Runtimes keep billing as they would with the window open. The icon's menu opens the window again
+as you left it, and so does starting the app again or, on macOS, clicking its Dock icon; on Windows
+a left click on the icon opens it too. Only a secret you were typing has to be typed again.
 
 - **To quit**, choose **Quit Colab Playground** in the icon's menu (or press Cmd+Q on macOS).
   While runtimes bill, the window opens and asks first.
