@@ -354,7 +354,8 @@ fn decide_after_exit(
                 .detail(tail(text, 400)));
         }
         None => {
-            // `UP_TIMEOUT` exceeds the 10s quick-failure window, so check `gave_up` before resetting `quick`.
+            // `UP_TIMEOUT` exceeds the 10s quick-failure window, so check `gave_up` before
+            // resetting `quick`.
             if let Some(e) = gave_up {
                 let stderr_tail = tail(text, 400);
                 let detail = match (e.detail.is_empty(), stderr_tail.is_empty()) {

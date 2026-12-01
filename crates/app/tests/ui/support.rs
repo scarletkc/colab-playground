@@ -11,11 +11,11 @@
 //! ```
 //!
 //! Elements are found by gpui debug selectors (`VisualTestContext::debug_bounds`): Ely's own
-//! (`segment theme.dark`, `option-list`, ...) or the app's, set with `colab_playground::ui::tagged`.
-//! After every input the harness settles: runs the executor until parked, refreshes the window
-//! and parks again, so re-renders, observers and background tasks (settings saves, backend
-//! calls) finish. Each app gets its own temporary config directory; the real config dir is
-//! never touched.
+//! (`segment theme.dark`, `option-list`, ...) or the app's, set with
+//! `colab_playground::ui::tagged`. After every input the harness settles: runs the executor until
+//! parked, refreshes the window and parks again, so re-renders, observers and background tasks
+//! (settings saves, backend calls) finish. Each app gets its own temporary config directory; the
+//! real config dir is never touched.
 //!
 //! The backend is always core's headless `MockBackend` (a `ManualClock`, zero step delay so
 //! virtual time only moves when a test calls [`TestApp::advance`]). There is no way to build a

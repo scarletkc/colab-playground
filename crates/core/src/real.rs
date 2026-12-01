@@ -968,7 +968,7 @@ impl Backend for RealBackend {
             }
             return Ok(report);
         };
-        // Host::probe inspects PATH; a configured toolchain must win over whatever colab is on PATH.
+        // Host::probe inspects PATH; a configured toolchain must win over any colab on PATH.
         report.colab = None;
         report.colab_version = None;
         report.helper_python = None;
