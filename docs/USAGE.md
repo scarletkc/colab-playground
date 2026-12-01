@@ -534,4 +534,7 @@ demo data. `mcp --help` prints the usage.
   that asks before a call can tell them apart.
 - **Waiting:** `get_operation` waits at most 30 seconds in one call, because clients commonly
   give up on a call after a minute. Calling it again waits more; the operation goes on either way.
+- **Cancelling:** calls are answered one at a time, in the order they came. A call that the client
+  cancels before its turn is left undone. One that has reached the app goes on, as a `ctl`
+  request does, and an operation it began ends on its own or with `cancel_operation`.
 - **Protocol versions:** 2024-11-05 to 2025-11-25, and 2026-07-28. The server offers tools only.

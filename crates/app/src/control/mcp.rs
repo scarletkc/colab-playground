@@ -8,8 +8,11 @@
 //! versions agree on a version with `initialize` first, modern ones name it on every request.
 
 use std::{
+    collections::VecDeque,
     ffi::OsString,
     io::{self, BufRead, Write},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    thread,
     time::Duration,
 };
 
@@ -134,7 +137,11 @@ pub fn run<S: AsRef<str>>(
         ask: |command: &Command, wait| ctl::ask(dir.as_deref(), flavor, command, wait),
     };
     log::info!("mcp: serving the app on the {} backend", kind_name(flavor));
-    match serve(&mut server, io::stdin().lock(), io::stdout().lock()) {
+    match serve(
+        &mut server,
+        io::BufReader::new(io::stdin()),
+        io::stdout().lock(),
+    ) {
         Ok(()) => 0,
         Err(error) => {
             log::warn!("mcp: the connection to the client broke: {error}");
@@ -143,33 +150,151 @@ pub fn run<S: AsRef<str>>(
     }
 }
 
-/// Answers each line of `input` on `output` until the client closes `input`.
+/// Answers each line of `input` on `output` until the client closes `input`. Calls are answered
+/// one at a time, in order, while a thread of its own reads `input`: a client can send more while
+/// a call runs, and cancel what it sent, and a request whose client stopped waiting before it
+/// reached the app is left undone (DESIGN.md).
 fn serve<A>(
     server: &mut Server<A>,
-    mut input: impl BufRead,
+    input: impl BufRead + Send + 'static,
     mut output: impl Write,
 ) -> io::Result<()>
 where
     A: FnMut(&Command, Option<Duration>) -> Value,
 {
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        if input.read_until(b'\n', &mut line)? == 0 {
-            return Ok(());
-        }
-        let answer = match std::str::from_utf8(&line) {
-            Ok(text) if text.trim().is_empty() => continue,
-            Ok(text) => server.answer_line(text),
-            // MCP's messages are UTF-8. Replacing the bytes that are not could change an id and
-            // run a request under it, so the line gets the parse error instead.
-            Err(_) => Some(failed(Value::Null, RpcError::new(PARSE_ERROR, "not UTF-8"))),
-        };
-        if let Some(answer) = answer {
+    let inbox = Arc::new(Inbox::default());
+    let filling = Arc::clone(&inbox);
+    thread::Builder::new()
+        .name("mcp-input".into())
+        .spawn(move || filling.fill(input))?;
+    while let Some(message) = inbox.next()? {
+        if let Some(answer) = server.answer_read(message) {
             serde_json::to_writer(&mut output, &answer)?;
             output.write_all(b"\n")?;
             output.flush()?;
         }
+    }
+    Ok(())
+}
+
+/// What the client sent that no call has taken yet, in the order it came.
+#[derive(Default)]
+struct Inbox {
+    waiting: Mutex<Waiting>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Waiting {
+    messages: VecDeque<Result<Value, RpcError>>,
+    /// How the input ended, once it has: at its end, or with the error that reading it gave.
+    ended: Option<io::Result<()>>,
+}
+
+impl Inbox {
+    /// Reads `input` to its end, keeping each message for a call to take. A cancellation takes
+    /// the request it names out of what waits, as MCP lets a server stop a cancelled request;
+    /// one that a call has taken already goes on as before.
+    fn fill(&self, mut input: impl BufRead) {
+        let mut line = Vec::new();
+        let ended = loop {
+            line.clear();
+            match input.read_until(b'\n', &mut line) {
+                Ok(0) => break Ok(()),
+                Ok(_) => {}
+                Err(error) => break Err(error),
+            }
+            let Some(message) = read(&line) else {
+                continue;
+            };
+            let mut waiting = self.lock();
+            if let Ok(message) = &message {
+                for id in cancelled(message) {
+                    waiting.cancel(id);
+                }
+            }
+            waiting.messages.push_back(message);
+            self.changed.notify_one();
+        };
+        self.lock().ended = Some(ended);
+        self.changed.notify_one();
+    }
+
+    /// The next message, once there is one; `None` after the last one, once the input ended.
+    fn next(&self) -> io::Result<Option<Result<Value, RpcError>>> {
+        let mut waiting = self.lock();
+        loop {
+            if let Some(message) = waiting.messages.pop_front() {
+                return Ok(Some(message));
+            }
+            if let Some(ended) = waiting.ended.take() {
+                return ended.map(|()| None);
+            }
+            waiting = self
+                .changed
+                .wait(waiting)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Waiting> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Waiting {
+    /// Leaves undone the waiting request with `id`, in a batch too.
+    fn cancel(&mut self, id: &Value) {
+        let named =
+            |message: &Value| message.get("method").is_some() && message.get("id") == Some(id);
+        let mut left_undone = false;
+        self.messages.retain_mut(|message| match message {
+            Ok(Value::Array(batch)) => {
+                let size = batch.len();
+                batch.retain(|message| !named(message));
+                left_undone |= batch.len() < size;
+                !batch.is_empty()
+            }
+            Ok(message) => {
+                let cancelled = named(message);
+                left_undone |= cancelled;
+                !cancelled
+            }
+            Err(_) => true,
+        });
+        if left_undone {
+            log::info!("mcp: request {id} was cancelled before its turn, so it is left undone");
+        }
+    }
+}
+
+/// One line from the client, as JSON; `None` for a blank line.
+fn read(line: &[u8]) -> Option<Result<Value, RpcError>> {
+    match std::str::from_utf8(line) {
+        Ok(text) if text.trim().is_empty() => None,
+        Ok(text) => Some(
+            serde_json::from_str(text)
+                .map_err(|error| RpcError::new(PARSE_ERROR, format!("not JSON: {error}"))),
+        ),
+        // MCP's messages are UTF-8. Replacing the bytes that are not could change an id and
+        // run a request under it, so the line gets the parse error instead.
+        Err(_) => Some(Err(RpcError::new(PARSE_ERROR, "not UTF-8"))),
+    }
+}
+
+/// The ids of the requests that a message, or a batch, cancels.
+fn cancelled(message: &Value) -> Vec<&Value> {
+    fn one(message: &Value) -> Option<&Value> {
+        let cancels = message.get("method").and_then(Value::as_str)
+            == Some("notifications/cancelled")
+            && message.get("id").is_none();
+        cancels
+            .then(|| message.get("params")?.get("requestId"))
+            .flatten()
+    }
+    match message {
+        Value::Array(batch) => batch.iter().filter_map(one).collect(),
+        message => one(message).into_iter().collect(),
     }
 }
 
@@ -183,13 +308,17 @@ impl<A> Server<A>
 where
     A: FnMut(&Command, Option<Duration>) -> Value,
 {
-    /// The answer to one line, if it needs one: a response, or a batch of them.
+    /// The answer to one line, as tests send it.
+    #[cfg(test)]
     fn answer_line(&mut self, line: &str) -> Option<Value> {
-        match serde_json::from_str::<Value>(line) {
-            Err(error) => Some(failed(
-                Value::Null,
-                RpcError::new(PARSE_ERROR, format!("not JSON: {error}")),
-            )),
+        self.answer_read(read(line.as_bytes())?)
+    }
+
+    /// The answer to one message as it was read, if it needs one: a response, or a batch of
+    /// them.
+    fn answer_read(&mut self, message: Result<Value, RpcError>) -> Option<Value> {
+        match message {
+            Err(error) => Some(failed(Value::Null, error)),
             Ok(Value::Array(batch)) if batch.is_empty() => Some(failed(
                 Value::Null,
                 RpcError::new(INVALID_REQUEST, "an empty batch"),
@@ -223,8 +352,8 @@ where
                 RpcError::new(INVALID_REQUEST, "a request names its method"),
             ));
         };
-        // A notification (initialized, cancelled, progress) needs no answer. A cancel cannot
-        // reach a call either: calls are answered one at a time, in order.
+        // A notification (initialized, cancelled, progress) needs no answer. A cancellation has
+        // done what it does where the input is read (`Inbox::fill`).
         let id = id?;
         // Checked before anything runs, so an answer always carries the id it answers. 1.0 is
         // an integer too, as JSON Schema counts them, but only below 2^52: from there on a
@@ -967,7 +1096,13 @@ nothing and answers with a preview.",
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, rc::Rc, time::Duration};
+    use std::{
+        cell::RefCell,
+        io::{self, BufReader, Read},
+        rc::Rc,
+        sync::mpsc,
+        time::Duration,
+    };
 
     use colab_playground_core::{backend::BackendKind as Flavor, sessions::Accelerator};
     use serde_json::{Map, Value, json};
@@ -1822,7 +1957,7 @@ mod tests {
         input.extend_from_slice(b"\"params\":{\"name\":\"get_usage\"}}\n");
         input.extend_from_slice(br#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#);
         let mut output = Vec::new();
-        serve(&mut server, input.as_slice(), &mut output).expect("served to the end");
+        serve(&mut server, io::Cursor::new(input), &mut output).expect("served to the end");
         let text = String::from_utf8(output).expect("UTF-8");
         assert!(text.ends_with('\n'));
         let lines: Vec<Value> = text
@@ -1841,6 +1976,112 @@ mod tests {
         );
         assert_eq!(lines[4]["id"], 3, "a last line without a newline");
         assert_eq!(asked.borrow().as_slice(), [(Command::Sessions, None)]);
+    }
+
+    /// Input a test hands over one line at a time. The reader asks for more only once it has
+    /// dealt with what it had, and drops `asking` once the input ended.
+    struct Feed {
+        lines: mpsc::Receiver<Vec<u8>>,
+        asking: mpsc::Sender<()>,
+        line: io::Cursor<Vec<u8>>,
+    }
+
+    impl Read for Feed {
+        fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+            if self.line.position() as usize == self.line.get_ref().len() {
+                let _ = self.asking.send(());
+                match self.lines.recv() {
+                    Ok(line) => self.line = io::Cursor::new(line),
+                    Err(_) => return Ok(0),
+                }
+            }
+            self.line.read(into)
+        }
+    }
+
+    #[test]
+    fn a_request_cancelled_while_it_waits_its_turn_is_left_undone() {
+        let line = |message: Value| format!("{message}\n").into_bytes();
+        let cancel = |id: u32| {
+            line(json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/cancelled",
+                "params": { "requestId": id, "reason": "the user pressed stop" },
+            }))
+        };
+        let start = |id: u32| {
+            json!({
+                "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": { "name": "start_runtime", "arguments": { "yes": true } },
+            })
+        };
+        let ping = |id: u32| json!({ "jsonrpc": "2.0", "id": id, "method": "ping" });
+        let (send, lines) = mpsc::channel();
+        let (asking, asked_for_more) = mpsc::channel();
+        send.send(line(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "get_operation", "arguments": { "id": "1a2b3c4d-1", "wait": 30 } },
+        })))
+        .expect("sent");
+        // Sent while the first call waits: two starts, one of them in a batch, that the client
+        // cancels before their turn, a cancellation of a request nobody sent, and a ping.
+        let mut meanwhile = Some((
+            send,
+            vec![
+                line(start(2)),
+                line(json!([start(4), ping(5)])),
+                cancel(2),
+                cancel(4),
+                cancel(99),
+                line(ping(3)),
+            ],
+        ));
+        let asked = Asked::default();
+        let seen = asked.clone();
+        let mut server = Server {
+            ask: move |command: &Command, wait| {
+                seen.borrow_mut().push((command.clone(), wait));
+                if let Some((send, more)) = meanwhile.take() {
+                    for line in more {
+                        send.send(line).expect("sent");
+                    }
+                    drop(send);
+                    // Until the reader has read it all, cancellations included.
+                    while asked_for_more.recv().is_ok() {}
+                }
+                ok()
+            },
+        };
+        let feed = Feed {
+            lines,
+            asking,
+            line: io::Cursor::new(Vec::new()),
+        };
+        let mut output = Vec::new();
+        serve(&mut server, BufReader::new(feed), &mut output).expect("served to the end");
+        let answers: Vec<Value> = String::from_utf8(output)
+            .expect("UTF-8")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("one message per line"))
+            .collect();
+        let ids: Vec<Value> = answers
+            .iter()
+            .map(|answer| match answer {
+                Value::Array(batch) => batch.iter().map(|answer| answer["id"].clone()).collect(),
+                answer => answer["id"].clone(),
+            })
+            .collect();
+        assert_eq!(ids, [json!(1), json!([5]), json!(3)], "{answers:?}");
+        assert_eq!(
+            asked.borrow().as_slice(),
+            [(
+                Command::Operation(OperationArgs {
+                    id: "1a2b3c4d-1".into()
+                }),
+                Some(Duration::from_secs(30))
+            )],
+            "no start reached the app"
+        );
     }
 
     #[test]
