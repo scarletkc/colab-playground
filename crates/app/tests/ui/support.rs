@@ -22,8 +22,6 @@
 //! real backend here. Failures can be set before start ([`Options::failures`]; `cli_missing`
 //! only works that way) or flipped mid-test ([`TestApp::set_failures`]).
 
-#![allow(dead_code)]
-
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -104,7 +102,7 @@ pub struct TestApp<'a> {
     pub cancel_switch: CancelSwitch,
     /// Acts while a backend call waits (see [`WaitHook`]).
     pub wait_hook: WaitHook,
-    config: Option<TempDir>,
+    _config: Option<TempDir>,
     config_dir: Option<PathBuf>,
 }
 
@@ -130,7 +128,7 @@ impl<'a> TestApp<'a> {
             clock: started.clock,
             cancel_switch: started.cancel_switch,
             wait_hook: started.wait_hook,
-            config: started.config,
+            _config: started.config,
             config_dir: started.config_dir,
         };
         app.settle();
@@ -264,12 +262,6 @@ impl<'a> TestApp<'a> {
     /// Keystrokes such as `"tab"`, `"enter"` or `"secondary-z"`, then settles.
     pub fn press(&mut self, keystrokes: &str) {
         self.cx.simulate_keystrokes(keystrokes);
-        self.settle();
-    }
-
-    /// Text typed into the focused field, then settles.
-    pub fn type_text(&mut self, text: &str) {
-        self.cx.simulate_input(text);
         self.settle();
     }
 
@@ -430,7 +422,6 @@ fn start(cx: &mut TestAppContext, options: Options) -> Started {
 /// window would hide (opening one runs the executor).
 pub struct Launch {
     pub state: Entity<AppState>,
-    pub mock: MockBackend,
     _config: Option<TempDir>,
 }
 
@@ -439,7 +430,6 @@ impl Launch {
         let started = start(cx, options);
         Launch {
             state: started.state,
-            mock: started.mock,
             _config: started.config,
         }
     }

@@ -11,7 +11,7 @@ use colab_playground::{
     ui::{
         overlays::{
             FORWARD_BODY, FORWARD_SUBMIT, NEW_SESSION_FORM, NEW_SESSION_LIMIT, NEW_SESSION_START,
-            RESERVED_NOTE,
+            RESERVED_NOTE, STOP_CONFIRM,
         },
         pages::sessions::{NEW_SESSION_SELECTOR, forward_selector, stop_selector},
         progress, provision_form,
@@ -30,8 +30,6 @@ use gpui::{
 };
 
 use crate::support::{Options, TestApp, click_at, mount};
-
-const STOP_CONFIRM: &str = "stop-confirm";
 
 fn on_sessions(app: &mut TestApp<'_>) {
     app.click(Route::Sessions.nav_selector());
