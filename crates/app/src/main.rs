@@ -5,7 +5,7 @@ use std::{ffi::OsString, io::Write as _};
 use colab_playground::{
     app,
     backend::{BACKEND_ENV, launch_from_args, usage},
-    control::{self, CTL_COMMAND, Claim, Owner},
+    control::{self, CTL_COMMAND, Claim, MCP_COMMAND, Owner},
     platform,
     settings::{CONFIG_DIR_ENV, SettingsStore, config_dir},
     state::StateOptions,
@@ -41,6 +41,11 @@ fn main() {
             std::process::exit(2);
         }
     };
+    if args.first().map(String::as_str) == Some(MCP_COMMAND) {
+        platform::attach_console();
+        let code = control::run_mcp(&args[1..], backend_env.as_deref(), config_override);
+        std::process::exit(code);
+    }
     // Every argument is checked before any backend exists: a typo never starts the real one.
     let launch = match launch_from_args(&args, backend_env.as_deref()) {
         Ok(launch) => launch,

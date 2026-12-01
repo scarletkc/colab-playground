@@ -49,7 +49,6 @@ allow changes.
   removing a plugin, and updating the app.
 - **Starting without a window:** the app as an owner in the background, for a computer nobody
   looks at.
-- **An MCP layer** over the same commands, for agents that speak MCP.
 - **Transferring files** to and from a runtime, beside running code there (`exec`). `colab
   upload` and `colab download` put the runtime's proxy token in the text of an HTTP error, so
   their errors must be cleaned before they reach an answer or a log.
