@@ -398,7 +398,7 @@ Changing things:
   and `guarded`, the runtimes the round checks (as in `sessions`; `null` while the runtimes are
   not listed, or an account's could not be). The operation ends once the usage is back and the
   runtimes have been listed again after it, so `usage` and `sessions` then show what it found; a
-  runtime the round stopped is in `ended` with the reason `guard`. It succeeds also when an
+  runtime the round stopped is in `ended` with the reason `guard`. It also succeeds when an
   account could not be read: that account is marked in `usage` and `sessions` as the window
   marks it. It fails only when the usage or the runtimes could not be fetched at all, or when
   the runtimes could not be listed again because the CLI or the last saved account went away
@@ -409,8 +409,9 @@ Changing things:
   `to`, each with `id` and `email`; `forwards_closing`, the forwards the switch closes (as in
   `sessions`, with their `url`); and `runtimes_left_running`, the runtimes on the account
   switched from, as in `sessions` (`null` when that account's runtimes are not known). Those keep
-  running and billing until their auto-stop, or, where there is none, until they are stopped.
-  Signing in and removing an account stay in the window.
+  running and billing until their auto-stop, or, where there is none, until they are stopped. An
+  auto-stop whose `auto_stop_on_runtime_at` is `null` holds only while the app runs, whichever
+  account is active. Signing in and removing an account stay in the window.
 - **Operations.** Every change answers `--yes` at once with `{"operation": {…}}`, as
   `ctl operation <id>` shows it: each waits on Colab or on a forward's connection, which takes
   seconds or longer, and the app answers one request at a time. An operation has `id`, `kind`

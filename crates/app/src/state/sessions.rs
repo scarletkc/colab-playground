@@ -130,10 +130,14 @@ impl AppState {
     }
 
     /// Whether a guard round may find something to check: the app manages a live runtime, or
-    /// the list is not known (loading or failed), so the guard keeps watching.
+    /// the list is not known (loading or failed), so the guard keeps watching. An account whose
+    /// runtimes could not be listed counts as not known: the round checks what the app started
+    /// there from its own record, not from the list.
     pub fn has_managed_runtimes(&self) -> bool {
         match &self.sessions.runtimes {
-            Load::Ready(view) => view.runtimes.iter().any(|runtime| runtime.managed),
+            Load::Ready(view) => {
+                !view.errors.is_empty() || view.runtimes.iter().any(|runtime| runtime.managed)
+            }
             _ => self.has_saved_accounts(),
         }
     }

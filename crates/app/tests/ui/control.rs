@@ -1902,6 +1902,18 @@ fn a_refresh_marks_what_it_could_not_fetch(cx: &mut TestAppContext) {
         "not a list that leaves out the runtimes of lin@example.com: {preview}"
     );
 
+    // Nothing listed that the app manages, and still a round: it checks what the app started
+    // on the accounts that could not be listed.
+    app.set_failures(MockFailures {
+        unlisted_accounts: vec!["ada@example.com".into(), "lin@example.com".into()],
+        ..MockFailures::default()
+    });
+    app.update(|state, cx| state.load_runtimes(cx));
+    app.settle();
+    let preview = data(ask(&mut app, refresh(false)));
+    assert_eq!(preview["preview"]["guard_round"], true, "{preview}");
+    assert_eq!(preview["preview"]["guarded"], Value::Null);
+
     app.update(|state, cx| state.request_quit(cx));
     assert_eq!(refusal(ask(&mut app, refresh(true))), Code::Quitting);
 }
