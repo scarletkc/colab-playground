@@ -2,7 +2,8 @@
 # the applications menu on Linux"). Exec names the program as if it were on PATH; installing the
 # entry puts the program's full path there instead. The file name and StartupWMClass are the
 # window's app id (crates/app/src/app.rs): that is how a desktop matches the running window to
-# this entry and its icon.
+# this entry and its icon. StartupNotify holds because gpui activates its first window with the
+# launcher's Wayland activation token; on X11 the launcher matches the window by StartupWMClass.
 [Desktop Entry]
 Type=Application
 Name=Colab Playground
@@ -17,3 +18,4 @@ Terminal=false
 Categories=Development;
 Keywords=Google;Colaboratory;GPU;TPU;runtime;
 StartupWMClass=colab-playground
+StartupNotify=true
