@@ -3,17 +3,18 @@
 
 Started detached by the host. Steps: download the notebook -> set the
 parameters -> run its code cells in order in a fresh kernel, copying what they
-print to the run log and saving the executed notebook after every cell ->
-write an HTML copy -> serve /content/outputs on the results port -> report
-``ready`` -> keep serving until the session stops.
+print to the run log and saving the executed notebook after every cell, as
+/content/outputs/<name>.executed.ipynb -> write an HTML copy next to it ->
+serve /content/outputs on the results port -> report ``ready`` -> keep
+serving until the session stops.
 
 Protocol (see docs/PLUGINS.md):
   * inputs arrive as ``PLUGIN_INPUT_<ID>``, the optional Hugging Face token
     for the notebook as the secret input ``hf_token``;
   * progress is written atomically to ``$PLUGIN_STATUS_FILE``;
-  * running cells, and downloads from the results server, touch
-    ``$PLUGIN_HEARTBEAT`` (read by the VM watchdog). A finished job that
-    nobody downloads from does not, so the idle stop still fires.
+  * running cells, and downloads from the results server while they last,
+    touch ``$PLUGIN_HEARTBEAT`` (read by the VM watchdog). A finished job
+    that nobody downloads from does not, so the idle stop still fires.
 
 Uses only what a Colab runtime already has: nbformat, nbclient, the
 ``python3`` kernel and nbconvert (for the HTML copy).
@@ -22,6 +23,7 @@ Also usable locally for the parts that need no kernel:
     python3 worker.py --self-test
 """
 
+import ast
 import functools
 import http.server
 import json
@@ -159,12 +161,36 @@ def notebook_url(link):
     return urllib.parse.urlunsplit(("https", parts.netloc, parts.path, parts.query, ""))
 
 
+class Redirects(urllib.request.HTTPRedirectHandler):
+    """Follows only redirects to https, so nobody on the way can swap the
+    notebook, and sends the Hugging Face token again only to huggingface.co."""
+
+    def __init__(self, token=""):
+        self.token = token
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urlsplit(newurl)
+        if target.scheme.lower() != "https":
+            raise ValueError("the link redirected to an address that is not https: %s" % shown_url(newurl))
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and self.token and target.hostname == "huggingface.co":
+            new.add_unredirected_header("Authorization", "Bearer " + self.token)
+        return new
+
+
+def shown_url(url):
+    """`url` without what may be a credential: the user part and the query
+    of a signed link."""
+    parts = urllib.parse.urlsplit(url)
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc.rsplit("@", 1)[-1], parts.path, "", ""))
+
+
 def download(url):
     req = urllib.request.Request(url, headers={"User-Agent": "colab-playground-notebook-job"})
     if HF_TOKEN and urllib.parse.urlsplit(url).hostname == "huggingface.co":
         # Unredirected: a redirect to another host does not take the token along.
         req.add_unredirected_header("Authorization", "Bearer " + HF_TOKEN)
-    with urllib.request.urlopen(req, timeout=60) as r:
+    with urllib.request.build_opener(Redirects(HF_TOKEN)).open(req, timeout=60) as r:
         data = r.read(MAX_NOTEBOOK_BYTES + 1)
     if len(data) > MAX_NOTEBOOK_BYTES:
         raise ValueError("the notebook is larger than %d MB" % (MAX_NOTEBOOK_BYTES // 2**20))
@@ -245,6 +271,12 @@ def set_parameters(cells, params, new_cell):
             m = FORM_FIELD.match(line)
             if m and m.group("name") in params:
                 name = m.group("name")
+                try:
+                    ast.parse(m.group("value"), mode="eval")
+                except SyntaxError:
+                    # Only the line would be replaced, leaving the rest of the value behind.
+                    raise ValueError("the form field %s goes on past its line, so it cannot be set: "
+                                     "change it in the notebook" % name) from None
                 lines[i] = "%s%s = %r  %s" % (m.group("indent"), name, params[name], m.group("comment"))
                 in_form.add(name)
                 changed = True
@@ -420,6 +452,7 @@ def run_cells(nb, ipynb_path):
                 fail("the kernel stopped in cell %d of %d: it ran out of memory, or the cell ended it" % (n, total))
             flush_echo()
             save(nb, ipynb_path)
+        client.set_widgets_metadata()  # what nbclient's own execute() records after the last cell
         try:
             info = client.wait_for_reply(client.kc.kernel_info())
             nb.metadata["language_info"] = info["content"]["language_info"]
@@ -434,8 +467,39 @@ def run_cells(nb, ipynb_path):
 
 
 class ResultsHandler(http.server.SimpleHTTPRequestHandler):
-    """Lists and serves /content/outputs. A download is activity; the host's
-    health probe, every few seconds while a forward is open, is not."""
+    """Lists and serves /content/outputs. A download is activity for as long as
+    it runs; the host's health probe, every few seconds while a forward is
+    open, is not."""
+
+    def end_headers(self):
+        # The notebook's own pages are served on a local address that later
+        # forwards reuse. In a sandbox they get an origin of their own, so
+        # their scripts can neither read what that address keeps in the
+        # browser nor install a service worker that takes over what it serves
+        # later.
+        self.send_header("Content-Security-Policy", "sandbox allow-scripts allow-popups allow-downloads")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        super().end_headers()
+
+    def send_head(self):
+        # A folder is always listed, even with an index.html in it: the
+        # listing is where the results are found.
+        path = self.translate_path(self.path)
+        if os.path.isdir(path) and urllib.parse.urlsplit(self.path).path.endswith("/"):
+            return self.list_directory(path)
+        return super().send_head()
+
+    def copyfile(self, source, outputfile):
+        last = time.monotonic()
+        while True:
+            chunk = source.read(256 * 1024)
+            if not chunk:
+                return
+            outputfile.write(chunk)
+            # A large file takes longer than the idle stop; a stalled one counts as idle.
+            if time.monotonic() - last >= 30:
+                touch_heartbeat()
+                last = time.monotonic()
 
     def do_GET(self):
         if self.path == "/health":
@@ -495,7 +559,7 @@ def main():
 
     busy = threading.Event()
     heartbeat_until(busy)
-    status("running", "fetch", "downloading %s" % url)
+    status("running", "fetch", "downloading %s" % shown_url(url))
     try:
         nb = parse_notebook(download(url))
     except ValueError as exc:
@@ -503,14 +567,18 @@ def main():
     except OSError as exc:  # urllib's errors, timeouts included
         fail("could not download the notebook: %s" % exc)
     name = notebook_name(url, nb.metadata)
-    ipynb_path = os.path.join(OUTPUTS, name)
+    # A name of its own, so the copy replaces none of the files the notebook writes there.
+    ipynb_path = os.path.join(OUTPUTS, name[:-6] + ".executed.ipynb")
     if params:
         import nbformat
 
         def new_cell(source):
             return nbformat.v4.new_code_cell(source, metadata={"tags": ["injected-parameters"]})
 
-        in_form, in_cell = set_parameters(nb.cells, params, new_cell)
+        try:
+            in_form, in_cell = set_parameters(nb.cells, params, new_cell)
+        except ValueError as exc:
+            fail(str(exc))
         if in_form:
             log_line("form fields set: %s" % ", ".join(in_form))
         if in_cell:
@@ -520,13 +588,13 @@ def main():
     started = time.monotonic()
     total = run_cells(nb, ipynb_path)
     took = duration(time.monotonic() - started)
-    busy.set()
 
     status("running", "results", "writing an HTML copy", progress=0.0)
     html_path = ipynb_path[:-6] + ".html"
     outputs = {"notebook": name, "cells": total, "took": took, "executed_copy": ipynb_path}
     if save_html(nb, html_path):
         outputs["html_copy"] = html_path
+    busy.set()
     if params:
         outputs["parameters"] = ", ".join(params)
     # Nothing runs any more, but the runtime still bills: say so where the run ends.
@@ -571,6 +639,15 @@ def self_test():
     raises("http", lambda: notebook_url("http://example.com/n.ipynb"))
     raises("no scheme", lambda: notebook_url("github.com/o/r/blob/main/n.ipynb"))
     raises("colab page", lambda: notebook_url("https://colab.research.google.com/notebooks/intro.ipynb"))
+    check("shown url", shown_url("https://u:p@x.org/a/n.ipynb?token=s3cret#f"), "https://x.org/a/n.ipynb")
+
+    hf = urllib.request.Request("https://huggingface.co/o/r/resolve/main/n.ipynb")
+    hops = Redirects("hf_x")
+    moved = hops.redirect_request(hf, None, 307, "Temporary Redirect", {}, "https://huggingface.co/o/r2/resolve/main/n.ipynb")
+    check("redirect keeps the token on huggingface.co", moved.unredirected_hdrs.get("Authorization"), "Bearer hf_x")
+    cdn = hops.redirect_request(hf, None, 302, "Found", {}, "https://cdn-lfs.hf.co/n.ipynb")
+    check("redirect drops the token elsewhere", cdn.unredirected_hdrs.get("Authorization"), None)
+    raises("redirect to http", lambda: hops.redirect_request(hf, None, 302, "Found", {}, "http://huggingface.co/n.ipynb"))
 
     check("name from link", notebook_name("https://x.org/a/My%20Run.ipynb", {}), "My_Run.ipynb")
     check("name from colab", notebook_name("https://drive.google.com/uc?id=1", {"colab": {"name": "训练.ipynb"}}),
@@ -613,6 +690,8 @@ def self_test():
     check("form only result", set_parameters(stale, {"epochs": 3}, new_cell), (["epochs"], []))
     check("form only drops the old injected cell", [c["source"] for c in stale],
           ["epochs = 3  # @param", "train(epochs)"])
+    multi = [code("values = [  # @param {type:\"raw\"}\n    1,\n]")]
+    raises("form value past its line", lambda: set_parameters(multi, {"values": [3]}, new_cell))
 
     lines = []
     echo = Echo(lines.append, every=10)
