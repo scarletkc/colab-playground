@@ -50,12 +50,10 @@ Goals
   `notebook-job` (run a notebook) are bundled.
 - A mock backend drives the whole UI without WSL, the CLI or a Google account.
 - Control from the command line: `colab-playground ctl` lets scripts and AI agents read what the
-  running app shows, and start, stop and extend runtimes, set an auto-stop on one that has none,
-  forward their ports, run code on them, refresh what the app shows and switch accounts through
-  it. It asks the copy of the app that owns the state and never builds a backend of its own, so
-  what it reads and does is what the window shows. It is off until the user turns it on in
-  Settings, and changes need a second permission of their own
-  ([what comes next](ROADMAP.md#headless-control)).
+  running app shows and make changes through it ([COMMAND_LINE.md](COMMAND_LINE.md)). It asks the
+  copy of the app that owns the state and never builds a backend of its own, so what it reads and
+  does is what the window shows. It is off until the user turns it on in Settings, and changes
+  need a second permission of their own ([what comes next](ROADMAP.md#headless-control)).
 
 Non-goals (v1)
 
