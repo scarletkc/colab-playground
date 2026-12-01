@@ -34,18 +34,18 @@ A stopped runtime is wiped, and the guards stop runtimes on their own. A session
 ### Headless control
 
 `colab-playground ctl` reads what the running app shows (its status, the accounts, the sessions
-and the usage), and starts, stops and extends runtimes and opens and closes port forwards through
-it ([USAGE.md](USAGE.md#control-from-the-command-line)). The next steps keep the same footing:
-`ctl` asks the copy of the app that owns the state, nothing works until the user allows control
-from the command line, and nothing changes until they also allow changes.
+and the usage), and through it starts, stops and extends runtimes, sets an auto-stop on one that
+has none, opens and closes port forwards, refreshes the usage and the runtime list, and switches
+accounts ([USAGE.md](USAGE.md#control-from-the-command-line)). The next steps keep the same
+footing: `ctl` asks the copy of the app that owns the state, nothing works until the user allows
+control from the command line, and nothing changes until they also allow changes.
 
-- **More commands that change things:** run a plugin, switch account, and change an auto-stop in
-  the window's other ways, on the footing the others have: a preview unless `--yes` is given, and
-  an operation id for one that waits on a backend call. A secret reaches a command on standard
-  input, never as an argument. Asking for a fresh listing belongs here too: a usage refresh runs a
-  cost-guard round, which can stop a runtime.
-- **What stays in the window:** signing in, removing an account, changing the defaults (the
-  limits an agent works within), installing or removing a plugin, and updating the app.
+- **More commands that change things:** run a plugin, on the footing the others have: a preview
+  unless `--yes` is given, and an operation id for one that waits on a backend call. A secret
+  reaches a command on standard input, never as an argument.
+- **What stays in the window:** signing in, removing an account, cancelling an auto-stop (it
+  loosens a cost guard), changing the defaults (the limits an agent works within), installing or
+  removing a plugin, and updating the app.
 - **Starting without a window:** the app as an owner in the background, for a computer nobody
   looks at. The app already keeps running behind its tray icon once its window is closed
   ([USAGE.md](USAGE.md#closing-the-window)), but it always starts with one, and it needs a desktop
@@ -58,14 +58,6 @@ from the command line, and nothing changes until they also allow changes.
 - Model training / fine-tuning that pushes checkpoints to a Hugging Face repo.
 - Image-generation UIs, notebooks-as-jobs, dataset preparation.
 - Other storage targets (S3, GCS) for the keep plan.
-
-### Plugin runs
-
-- Recover a plugin run's live view (stages, log, endpoint cards) after the app restarts. Today a
-  script that was already started keeps running on the runtime, and the runtime keeps billing and
-  still shows in Sessions (where it can be stopped or a port forwarded by hand), but the run view
-  is gone. A reattach
-  could read the run directory on the VM (`status.json`, `run.log`).
 
 ### The Colab API as a backend
 
@@ -94,14 +86,15 @@ implementation of the `Backend` trait beside the CLI one and the mock.
   ([RELEASING.md](RELEASING.md#the-downloads)). Each format needs its own step in `package.yml`
   (for example WiX for an MSI, `hdiutil` for a DMG) and a decision on what uninstalling does with
   the settings and data. An installer would also be the place to put a `colab-playground` command
-  on `PATH` for [`ctl`](USAGE.md#control-from-the-command-line).
+  on `PATH` for [`ctl`](USAGE.md#control-from-the-command-line), and on Linux to install the
+  launcher entry and icon that the archive's `share` holds, which are now copied by hand
+  ([USAGE.md](USAGE.md#add-it-to-the-applications-menu-on-linux)).
 - **Code signing and notarisation** are deliberately not planned for now, so Windows SmartScreen and
   macOS Gatekeeper ask users to confirm the first launch ([USAGE.md](USAGE.md#install-a-release)).
   Windows would need an Authenticode certificate or a signing service and a `signtool` step; macOS
   needs a paid Apple Developer ID, signing with the hardened runtime, notarisation with `notarytool`
   and stapling. The keys would live in Actions secrets.
-- Downloads for more targets: Windows and Linux on Arm64, macOS on Intel. Linux desktop integration
-  (a `.desktop` file and icon in the archive).
+- Downloads for more targets: Windows and Linux on Arm64, macOS on Intel.
 - A plugin index (discover and update plugins from inside the app).
 - Native-Windows CLI support (without WSL), ADC / gcloud authentication.
 - Operating sessions on a non-active account without switching (a per-operation account lock,

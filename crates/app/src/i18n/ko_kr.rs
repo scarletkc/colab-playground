@@ -103,7 +103,7 @@ pub(super) const MESSAGES: Messages = &[
     (SETTINGS_CONTROL_CHANGES_TITLE, "변경도 허용"),
     (
         SETTINGS_CONTROL_CHANGES_DESCRIPTION,
-        "켜면 해당 프로그램이 활성 계정에서 런타임을 시작하고 자동 중지를 연장하며 포트를 포워딩할 수 있고, 저장된 모든 계정의 런타임을 중지할 수 있습니다. 런타임은 중지될 때까지 컴퓨팅 단위를 사용합니다. 기본값과 한도는 그대로 적용되며, 이를 변경할 수 있는 곳은 이 창뿐입니다.",
+        "켜면 해당 프로그램이 활성 계정에서 런타임을 시작하고 자동 중지를 연장하거나 설정하며 포트를 포워딩할 수 있고, 저장된 모든 계정의 런타임을 중지하고, 사용량을 새로 고치고, 저장된 계정 간에 전환할 수 있습니다. 런타임은 중지될 때까지 컴퓨팅 단위를 사용합니다. 기본값과 한도는 그대로 적용되며, 이를 변경할 수 있는 곳은 이 창뿐입니다.",
     ),
     (SETTINGS_CONTROL_PROGRAM_TITLE, "실행할 프로그램"),
     (
@@ -135,6 +135,18 @@ pub(super) const MESSAGES: Messages = &[
     (
         CTL_CLOSING_FORWARD_TOAST,
         "명령줄 요청에 따라 localhost:{port} 포워딩 닫는 중",
+    ),
+    (
+        CTL_SETTING_AUTO_STOP_TOAST,
+        "명령줄 요청에 따라 {name} 자동 중지 설정 중",
+    ),
+    (
+        CTL_REFRESHING_TOAST,
+        "명령줄 요청에 따라 사용량과 런타임 새로 고치는 중",
+    ),
+    (
+        CTL_SWITCHING_TOAST,
+        "명령줄 요청에 따라 {email}(으)로 전환 중",
     ),
     (TOAST_OPEN_FOLDER_FAILED_TITLE, "폴더를 열지 못했습니다"),
     (TOAST_SAVE_FAILED_TITLE, "설정을 저장하지 못했습니다"),
@@ -547,6 +559,10 @@ pub(super) const MESSAGES: Messages = &[
     (
         ERR_EXTENSION_NOT_DUE,
         "연장되지 않았습니다. 명령줄에서는 남은 시간이 한 번 연장하는 시간 이하일 때만 자동 중지를 연장할 수 있습니다. 지금 시간을 늘리려면 런타임의 [연장]을 사용하십시오.",
+    ),
+    (
+        ERR_HAS_AUTO_STOP,
+        "설정되지 않았습니다. 이 런타임에는 이미 자동 중지가 있으며, 명령줄에서는 연장으로만 변경할 수 있습니다.",
     ),
     (ERR_BUSY, "다른 계정 작업이 실행 중입니다."),
     (
@@ -1019,6 +1035,10 @@ pub(super) const MESSAGES: Messages = &[
         RUN_LOG_SKIPPED,
         "로그의 일부는 여기에 표시되지 않습니다. 스크립트가 앱이 읽는 속도보다 빠르게 기록했기 때문입니다. 전체 로그는 런타임의 {path}에 있습니다.",
     ),
+    (
+        RUN_LOG_WITHHELD,
+        "여기에는 로그를 표시하지 않습니다. 런타임이 이 배포에 전달된 비밀 값을 더 이상 알지 못해 숨길 수 없기 때문입니다. 전체 로그는 런타임의 {path}에 있습니다.",
+    ),
     (RUN_OUTPUTS, "세부 정보"),
     (RUN_READY, "준비되었습니다. 주소는 아래에 있습니다."),
     (RUN_FAILED, "배포하지 못했습니다"),
@@ -1047,6 +1067,10 @@ pub(super) const MESSAGES: Messages = &[
         "취소하면 스크립트는 중지되지만 세션은 계속 실행됩니다.",
     ),
     (RUN_READY_TOAST, "“{name}” 준비 완료"),
+    (
+        RUN_REATTACHED_TOAST,
+        "{session}에 다시 연결했습니다: “{name}”",
+    ),
     (RUN_BANNER_RUNNING, "“{name}” 실행 중입니다."),
     (RUN_BANNER_READY, "“{name}” 준비가 완료되었습니다."),
     (RUN_BANNER_FAILED, "“{name}” 실행에 실패했습니다."),

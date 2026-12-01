@@ -534,7 +534,7 @@ fn set_auto_stop_after_cancel_starts_the_watchdog_again() {
     assert_eq!(vm(&f)["running"], false);
 
     let hour = Duration::from_secs(3600);
-    let info = f.b.set_auto_stop(&rt.id, hour, &nc()).unwrap();
+    let info = f.b.set_auto_stop(&rt.id, hour, &nc()).unwrap().watchdog;
     assert!(info.armed && !info.cancelled && info.deadline.is_some());
     assert_eq!(info.idle_timeout, Some(Duration::from_secs(900)));
     let starts = f.watchdog_starts();
@@ -559,7 +559,12 @@ fn set_auto_stop_after_cancel_starts_the_watchdog_again() {
     assert!(rt.auto_stop_at.is_some());
 
     // A running watchdog only gets the new deadline.
-    assert!(f.b.set_auto_stop(&rt.id, 2 * hour, &nc()).unwrap().armed);
+    assert!(
+        f.b.set_auto_stop(&rt.id, 2 * hour, &nc())
+            .unwrap()
+            .watchdog
+            .armed
+    );
     assert_eq!(f.watchdog_starts().len(), 2);
 
     // One that exited without a cancel is started again too.
@@ -572,7 +577,12 @@ fn set_auto_stop_after_cancel_starts_the_watchdog_again() {
             a["watchdog"]["running"] = json!(false);
         }
     });
-    assert!(f.b.set_auto_stop(&rt.id, hour, &nc()).unwrap().armed);
+    assert!(
+        f.b.set_auto_stop(&rt.id, hour, &nc())
+            .unwrap()
+            .watchdog
+            .armed
+    );
     assert_eq!(f.watchdog_starts().len(), 3);
 
     // It cannot be started: the call says the stop is not on the runtime and
@@ -580,7 +590,7 @@ fn set_auto_stop_after_cancel_starts_the_watchdog_again() {
     f.b.cancel_auto_stop(&rt.id, &nc()).unwrap();
     f.knob("watchdog_start_fails", json!(true));
     let half = hour / 2;
-    let info = f.b.set_auto_stop(&rt.id, half, &nc()).unwrap();
+    let info = f.b.set_auto_stop(&rt.id, half, &nc()).unwrap().watchdog;
     assert!(!info.armed && !info.cancelled);
     assert_eq!(info.deadline, None);
     assert_eq!(
@@ -599,7 +609,12 @@ fn set_auto_stop_after_cancel_starts_the_watchdog_again() {
 
     // Once it can start, trying again puts the stop back on the runtime.
     f.knob("watchdog_start_fails", json!(false));
-    assert!(f.b.set_auto_stop(&rt.id, hour, &nc()).unwrap().armed);
+    assert!(
+        f.b.set_auto_stop(&rt.id, hour, &nc())
+            .unwrap()
+            .watchdog
+            .armed
+    );
     assert_eq!(vm(&f)["running"], true);
 }
 
@@ -701,6 +716,36 @@ fn an_extension_when_due_is_refused_without_moving_the_runtimes_deadline() {
     let set = f.b.extend_session(&rt.id, limit, &nc()).unwrap();
     assert!(set.watchdog.armed);
     assert!(deadline_sends(&f) > sent);
+}
+
+/// An auto-stop a program may ask for again and again is set only where none is ahead, and a
+/// refused one sends nothing that moves the deadline.
+#[test]
+fn an_auto_stop_if_none_is_refused_without_moving_the_runtimes_deadline() {
+    let f = fixture();
+    f.adopt_alice();
+    let spec = ProvisionSpec::new("none", Accelerator::T4, &Defaults::default());
+    let (tx, _rx) = channel();
+    f.b.provision(spec, tx, &nc()).unwrap();
+    let limit = Defaults::default().max_runtime.unwrap();
+    let vm = |f: &Fixture| f.assignments("alice").values().next().unwrap()["watchdog"].clone();
+
+    let (rt, wd) = f.listed_watchdog("none");
+    let on_vm = vm(&f);
+    let error = f.b.set_auto_stop_if_none(&rt.id, limit, &nc()).unwrap_err();
+    assert!(error.is(ErrorKind::HasAutoStop), "{error}");
+    assert_eq!(vm(&f), on_vm, "the watchdog on the runtime is as it was");
+    let (after, wd_after) = f.listed_watchdog("none");
+    assert_eq!(wd_after, wd, "the ledger keeps the watchdog it had");
+    assert_eq!(after.auto_stop_at, rt.auto_stop_at);
+
+    // Once it is cancelled, there is none to keep.
+    f.b.cancel_auto_stop(&rt.id, &nc()).unwrap();
+    let set = f.b.set_auto_stop_if_none(&rt.id, limit, &nc()).unwrap();
+    assert!(set.watchdog.armed);
+    assert_eq!(set.runtime, limit);
+    let error = f.b.set_auto_stop_if_none(&rt.id, limit, &nc()).unwrap_err();
+    assert!(error.is(ErrorKind::HasAutoStop), "{error}");
 }
 
 #[test]
@@ -946,6 +991,128 @@ fn plugin_run_cancelled_while_its_last_log_lines_are_read_ends_as_cancelled() {
     assert!(
         f.assignments("alice").is_empty(),
         "the runtime started for the run is stopped"
+    );
+}
+
+/// The template's run of the bundled plugin on a fresh runtime, with `api_key` when given.
+fn llama_run(
+    f: &Fixture,
+    api_key: Option<&str>,
+) -> colab_playground_core::backend::PluginRunOutcome {
+    let mut spec = f.b.plugin_run_template("llama-cpp").unwrap();
+    spec.inputs.insert(
+        "repo".into(),
+        InputValue::Text("unsloth/Qwen3-0.6B-GGUF".into()),
+    );
+    if let Some(key) = api_key {
+        spec.inputs
+            .insert("api_key".into(), InputValue::Text(key.into()));
+    }
+    let (tx, _rx) = channel();
+    f.b.run_plugin(spec, tx, &nc()).unwrap()
+}
+
+/// The app was closed while the run's runtime kept running, and started again.
+fn restart_and_find(f: &mut Fixture, session: &str) -> Runtime {
+    f.b = RealBackend::new(f.cfg.clone()).unwrap();
+    f.b.runtimes(&nc())
+        .unwrap()
+        .runtimes
+        .into_iter()
+        .find(|r| r.id.name.as_deref() == Some(session))
+        .expect("the run's runtime is listed")
+}
+
+#[test]
+fn a_run_started_before_a_restart_is_followed_again() {
+    let mut f = fixture();
+    f.adopt_alice();
+    let out = llama_run(&f, None);
+    let runtime = restart_and_find(&mut f, &out.session);
+    let record = runtime
+        .tracked
+        .as_ref()
+        .and_then(|t| t.run.clone())
+        .expect("the run is recorded on its session");
+    assert_eq!(record.run_id, out.run_id);
+    assert_eq!(record.endpoints, out.endpoints);
+    assert!(record.provisioned && record.stop_on_failure && !record.secrets);
+
+    let (tx, rx) = channel();
+    let again = f.b.reattach_run(&runtime.id, tx, &nc()).unwrap();
+    assert_eq!(
+        (again.run_id.as_str(), again.status.state),
+        (out.run_id.as_str(), RunState::Ready)
+    );
+    assert_eq!(again.endpoints, out.endpoints);
+    let lines: Vec<String> = rx
+        .try_iter()
+        .filter_map(|e| match e {
+            PluginRunEvent::Log { lines } => Some(lines),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(
+        lines.first().map(String::as_str),
+        Some("poll 0 (debug secret=)"),
+        "the log is shown from its start: {lines:?}"
+    );
+    assert_eq!(lines.len(), 6, "{lines:?}");
+
+    // The run failed while the app was closed again: the runtime started for it is stopped,
+    // as it would have been with the app open, and the run is no longer recorded.
+    f.knob("plugin_fail_stage", json!("download"));
+    let runtime = restart_and_find(&mut f, &out.session);
+    let (tx, _rx) = channel();
+    let err = f.b.reattach_run(&runtime.id, tx, &nc()).unwrap_err();
+    assert!(err.is(ErrorKind::PluginRunFailed), "{err:?}");
+    assert!(
+        f.assignments("alice").is_empty(),
+        "the runtime started for the run is stopped"
+    );
+    let (tx, _rx) = channel();
+    let err = f.b.reattach_run(&runtime.id, tx, &nc()).unwrap_err();
+    assert!(
+        err.is(ErrorKind::InvalidInput),
+        "nothing left to follow: {err:?}"
+    );
+}
+
+#[test]
+fn a_followed_run_with_secrets_shows_nothing_it_wrote_once_the_kernel_lost_them() {
+    let mut f = fixture();
+    f.adopt_alice();
+    let out = llama_run(&f, Some("sk-SECRET456"));
+    f.knob("kernel_restarted", json!(true));
+    let runtime = restart_and_find(&mut f, &out.session);
+    assert!(
+        runtime
+            .tracked
+            .as_ref()
+            .and_then(|t| t.run.as_ref())
+            .is_some_and(|r| r.secrets)
+    );
+    let (tx, rx) = channel();
+    let again = f.b.reattach_run(&runtime.id, tx, &nc()).unwrap();
+    assert_eq!(again.status.state, RunState::Ready);
+    let events: Vec<PluginRunEvent> = rx.try_iter().collect();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, PluginRunEvent::Log { .. })),
+        "{events:?}"
+    );
+    let withheld = events
+        .iter()
+        .filter(|e| matches!(e, PluginRunEvent::LogWithheld { path } if path.ends_with("/run.log")))
+        .count();
+    assert_eq!(withheld, 1, "said once: {events:?}");
+    assert!(
+        !serde_json::to_string(&events)
+            .unwrap()
+            .contains("sk-SECRET456")
+            && !f.history(&out.session).contains("sk-SECRET456")
     );
 }
 
