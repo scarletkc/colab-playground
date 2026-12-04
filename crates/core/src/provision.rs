@@ -327,23 +327,39 @@ fn cleanup_failed_create(
     events: &dyn Fn(ProvisionEvent),
 ) -> Result<()> {
     let (alone, mine) = match ops.gate().try_clean_up() {
-        Some(alone) => (alone, None),
+        Some(alone) => (alone, Mine::All),
         None => {
-            let mine = new_unnamed(&listed_for_cleanup(ops)?, before);
-            (ops.gate().clean_up(), Some(mine))
+            // Only narrows what may be this start's, so a failure must not keep the
+            // runtime recorded under its name from being stopped after the wait.
+            let mine = match listed_for_cleanup(ops) {
+                Ok(list) => Mine::Listed(new_unnamed(&list, before)),
+                Err(e) => Mine::Unknown(e),
+            };
+            (ops.gate().clean_up(), mine)
         }
     };
-    release_leftovers(&alone, ops, name, before, mine.as_ref(), events)
+    release_leftovers(&alone, ops, name, before, &mine, events)
+}
+
+/// Which of the unnamed runtimes that were not listed before the request a
+/// cleanup takes for what the request got.
+enum Mine {
+    /// Every one: no other start's request was open.
+    All,
+    /// Those listed before the cleanup waited for the open requests.
+    Listed(BTreeSet<String>),
+    /// None, as that listing failed: each one is reported instead.
+    Unknown(Error),
 }
 
 /// Stops a VM recorded under `name` and reaps the unnamed runtimes that were
-/// not listed before, of those only the ones in `mine` when it is given.
+/// not listed before and are `mine`.
 fn release_leftovers(
     _alone: &Cleanup<'_>,
     ops: &dyn ProvisionOps,
     name: &str,
     before: &BTreeSet<String>,
-    mine: Option<&BTreeSet<String>>,
+    mine: &Mine,
     events: &dyn Fn(ProvisionEvent),
 ) -> Result<()> {
     let list = listed_for_cleanup(ops)?;
@@ -351,10 +367,19 @@ fn release_leftovers(
         release(ops, name)?;
     }
     let nc = CancelToken::new();
-    for endpoint in new_unnamed(&list, before)
-        .into_iter()
-        .filter(|endpoint| mine.is_none_or(|mine| mine.contains(endpoint)))
-    {
+    for endpoint in new_unnamed(&list, before) {
+        match mine {
+            Mine::All => {}
+            Mine::Listed(mine) if mine.contains(&endpoint) => {}
+            Mine::Listed(_) => continue,
+            Mine::Unknown(e) => {
+                events(ProvisionEvent::OrphanDetected {
+                    endpoint: endpoint.clone(),
+                    released: false,
+                });
+                return Err(e.clone().with("endpoint", &endpoint));
+            }
+        }
         let released = ops.reap(&endpoint, &nc).unwrap_or(false);
         events(ProvisionEvent::OrphanDetected {
             endpoint: endpoint.clone(),
@@ -398,7 +423,7 @@ fn cleanup_killed_create(
     events: &dyn Fn(ProvisionEvent),
 ) -> Result<()> {
     if let Some(alone) = ops.gate().try_clean_up() {
-        release_leftovers(&alone, ops, name, before, None, events)?;
+        release_leftovers(&alone, ops, name, before, &Mine::All, events)?;
     }
     let _ = clock.sleep(KILL_SETTLE, &CancelToken::new());
     cleanup_failed_create(ops, name, before, events)
@@ -754,7 +779,7 @@ mod tests {
         }
     }
 
-    /// What a start does in [`a_failed_start_never_takes_another_starts_runtime_for_its_own`].
+    /// What a start does in [`a_start_fails_beside_another`].
     enum Role {
         /// Gets a runtime that stays unnamed until `record` says the CLI may record it.
         Gets {
@@ -762,9 +787,11 @@ mod tests {
             record: mpsc::Receiver<()>,
         },
         /// Says it is asking, then fails with `kind` once `other` says the other start has
-        /// its runtime.
+        /// its runtime. With `recorded`, the CLI recorded a runtime under its name first, as
+        /// when Colab answered just before the kill.
         Fails {
             kind: ErrorKind,
+            recorded: bool,
             asking: mpsc::Sender<()>,
             other: mpsc::Receiver<()>,
         },
@@ -778,6 +805,9 @@ mod tests {
         gate: &'a AllocationGate,
         /// Told after each listing.
         listed: Option<mpsc::Sender<()>>,
+        /// The Nth listing (1-based) fails.
+        broken_listing: Option<usize>,
+        listings: std::cell::Cell<usize>,
     }
 
     impl ProvisionOps for Racer<'_> {
@@ -785,6 +815,10 @@ mod tests {
             let list = self.live.lock().unwrap().clone();
             if let Some(listed) = &self.listed {
                 let _ = listed.send(());
+            }
+            self.listings.set(self.listings.get() + 1);
+            if self.broken_listing == Some(self.listings.get()) {
+                return Err(Error::new(ErrorKind::Other).detail("`colab sessions` failed"));
             }
             Ok(list)
         }
@@ -803,11 +837,18 @@ mod tests {
                 }
                 Role::Fails {
                     kind,
+                    recorded,
                     asking,
                     other,
                 } => {
                     asking.send(()).unwrap();
                     other.recv().unwrap();
+                    if *recorded {
+                        self.live
+                            .lock()
+                            .unwrap()
+                            .push(sess(Some(name), "ep-recorded"));
+                    }
                     Err(Error::new(*kind))
                 }
             }
@@ -865,11 +906,66 @@ mod tests {
     #[test]
     fn a_failed_start_never_takes_another_starts_runtime_for_its_own() {
         for kind in [ErrorKind::Other, ErrorKind::Cancelled, ErrorKind::Timeout] {
-            a_start_fails_beside_another(kind);
+            let race = a_start_fails_beside_another(kind, false, None);
+            assert!(race.failed.is(kind), "{kind:?}: {:?}", race.failed);
+            assert!(
+                race.reaped_meanwhile.is_empty(),
+                "{kind:?}: the other start's unnamed runtime was released: {:?}",
+                race.reaped_meanwhile
+            );
+            let late: &[&str] = if kind == ErrorKind::Other {
+                &[]
+            } else {
+                &["ep-late"]
+            };
+            assert_eq!(race.reaped, late, "{kind:?}");
+            assert_eq!(
+                race.left,
+                ["second@ep-other", "?@ep-browser"],
+                "{kind:?}: the other start's runtime and the one opened in the browser are left running"
+            );
         }
     }
 
-    fn a_start_fails_beside_another(kind: ErrorKind) {
+    /// The listing before the wait only narrows what may be the failed start's. When it
+    /// fails, the runtime recorded under the start's name is still stopped after the wait,
+    /// and the unnamed one that turned up is reported instead of taken.
+    #[test]
+    fn a_failed_listing_before_the_wait_still_stops_the_named_runtime() {
+        // Listing 1 is the check before asking, 2 the look before the wait.
+        let race = a_start_fails_beside_another(ErrorKind::Other, true, Some(2));
+        assert!(
+            race.failed.is(ErrorKind::OrphanSuspected),
+            "{:?}",
+            race.failed
+        );
+        assert_eq!(race.failed.param("endpoint"), Some("ep-browser"));
+        assert!(race.reaped.is_empty(), "{:?}", race.reaped);
+        assert_eq!(
+            race.left,
+            ["second@ep-other", "?@ep-browser"],
+            "the runtime under the failed start's name is stopped"
+        );
+    }
+
+    /// What became of a start that failed while another start's request was open.
+    struct Race {
+        failed: Error,
+        /// Reaped while the other start's request was still open.
+        reaped_meanwhile: Vec<String>,
+        reaped: Vec<String>,
+        /// What runs on the account in the end, as `name@endpoint` (`?` when unnamed).
+        left: Vec<String>,
+    }
+
+    /// A start fails with `kind` while another start's request is open. Once the failed
+    /// start has listed the account, a runtime is opened in the browser; a VM that a request
+    /// abandoned without an answer got turns up while it waits out [`KILL_SETTLE`].
+    fn a_start_fails_beside_another(
+        kind: ErrorKind,
+        recorded: bool,
+        broken_listing: Option<usize>,
+    ) -> Race {
         let live = std::sync::Mutex::new(Vec::new());
         let reaped = std::sync::Mutex::new(Vec::new());
         let gate = AllocationGate::default();
@@ -901,6 +997,7 @@ mod tests {
                 let ops = Racer {
                     role: Role::Fails {
                         kind,
+                        recorded,
                         asking,
                         other,
                     },
@@ -908,6 +1005,8 @@ mod tests {
                     reaped,
                     gate,
                     listed: Some(listed),
+                    broken_listing,
+                    listings: std::cell::Cell::new(0),
                 };
                 start(&ops, "first")
             });
@@ -921,6 +1020,8 @@ mod tests {
                     reaped,
                     gate,
                     listed: None,
+                    broken_listing: None,
+                    listings: std::cell::Cell::new(0),
                 };
                 start(&ops, "second")
             });
@@ -932,31 +1033,22 @@ mod tests {
             live.lock().unwrap().push(sess(None, "ep-browser"));
             // Long enough for the failed start to release what it found, had it not to wait.
             std::thread::sleep(Duration::from_millis(300));
-            let released_meanwhile = reaped.lock().unwrap().clone();
+            let reaped_meanwhile = reaped.lock().unwrap().clone();
             written.send(()).unwrap();
-            assert!(failing.join().unwrap().unwrap_err().is(kind), "{kind:?}");
-            let second = getting.join().unwrap();
-            assert!(
-                released_meanwhile.is_empty(),
-                "{kind:?}: the other start's unnamed runtime was released: {released_meanwhile:?}"
-            );
-            assert_eq!(second.unwrap().name, "second");
-        });
-        let released = reaped.lock().unwrap().clone();
-        let late: &[&str] = if kind == ErrorKind::Other {
-            &[]
-        } else {
-            &["ep-late"]
-        };
-        assert_eq!(released, late, "{kind:?}");
-        let live = live.lock().unwrap();
-        assert_eq!(
-            live.iter()
-                .map(|s| (s.name.as_deref(), s.endpoint.as_str()))
-                .collect::<Vec<_>>(),
-            [(Some("second"), "ep-other"), (None, "ep-browser")],
-            "{kind:?}: the other start's runtime and the one opened in the browser are left running"
-        );
+            let failed = failing.join().unwrap().unwrap_err();
+            assert_eq!(getting.join().unwrap().unwrap().name, "second");
+            Race {
+                failed,
+                reaped_meanwhile,
+                reaped: reaped.lock().unwrap().clone(),
+                left: live
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|s| format!("{}@{}", s.name.as_deref().unwrap_or("?"), s.endpoint))
+                    .collect(),
+            }
+        })
     }
 
     fn spec(min: Option<u32>, attempts: u32, on: OnExhausted) -> ProvisionSpec {
