@@ -72,7 +72,7 @@ impl ProvisionOps for MockOps<'_> {
             self.m.cfg.clock.sleep(UNAVAILABLE_ANSWER, cancel)?;
             let mut w = self.m.w();
             if w.unavailable_left != u32::MAX {
-                w.unavailable_left -= 1;
+                w.unavailable_left = w.unavailable_left.saturating_sub(1);
             }
             return Err(Error::new(ErrorKind::AcceleratorUnavailable)
                 .with("accelerator", accelerator.as_str())
