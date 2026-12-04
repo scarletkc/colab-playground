@@ -471,9 +471,10 @@ fn run(
                 return Err(e);
             }
             if e.kind == ErrorKind::AcceleratorUnavailable {
-                // Colab answered, so the request got nothing: on every such answer seen
-                // (2026-11-16 to 2026-12-05) the CLI's own look by notebook found no
-                // assignment. A runtime that showed up meanwhile was opened elsewhere.
+                // Colab answered, so the request got nothing: no assignment ever turned up
+                // after such an answer (2026-11-16 to 2026-12-05, neither the CLI's look by
+                // notebook nor a later listing). A runtime that showed up meanwhile was
+                // opened elsewhere.
                 let (since, refused) = waiting.get_or_insert((asked_at, 0));
                 *refused += 1;
                 let waited = clock.now().duration_since(*since).unwrap_or_default();

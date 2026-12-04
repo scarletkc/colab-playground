@@ -250,39 +250,53 @@ pub fn classify_failure(out: &ScriptOutput) -> Error {
 }
 
 /// Whether `colab new` died of the `requests` read timeout: Colab never
-/// answered the assignment request, and the CLI's own retries (each waiting
-/// about two minutes) ran out. The CLI prints uncaught exceptions as a rich
-/// traceback that wraps long lines, so this matches the exception line's
-/// start (`ReadTimeout: …`, or `requests.exceptions.ReadTimeout: …` in a plain
-/// traceback), never the message after it.
+/// answered the assignment request within about two minutes. google-colab-cli
+/// 0.8.0 prints uncaught exceptions as a rich traceback that wraps long lines,
+/// so this matches the exception line's start (`ReadTimeout: …`, or
+/// `requests.exceptions.ReadTimeout: …` in a plain traceback), never the
+/// message after it. Later releases print `[colab] Allocation request for …
+/// timed out.` instead.
 fn allocation_read_timed_out(stderr: &str) -> bool {
     stderr.lines().any(|line| {
         let line = line.trim_start();
-        line.starts_with("ReadTimeout:") || line.starts_with("requests.exceptions.ReadTimeout:")
+        line.starts_with("ReadTimeout:")
+            || line.starts_with("requests.exceptions.ReadTimeout:")
+            || (line.starts_with("[colab] Allocation request for") && line.contains("timed out"))
     })
 }
 
-/// Whether Colab answered `colab new` that it has no free machine with the accelerator
-/// (HTTP 503, about 30 s after the request). google-colab-cli 0.8.0 lets that error escape as
-/// a wrapped traceback whose exception line starts `ColabRequestError:` and ends with the
+/// Colab's answer to `colab new` when it has no free machine with the accelerator (HTTP 503,
+/// about 30 s after the request), as one line. google-colab-cli 0.8.0 lets that error escape
+/// as a wrapped traceback whose exception line starts `ColabRequestError:` and ends with the
 /// reason; later releases print `[colab] Backend returned HTTP 503 while allocating …`.
-fn allocation_unavailable(stderr: &str) -> bool {
-    if stderr.contains("Backend returned HTTP 503 while allocating") {
-        return true;
+fn allocation_unavailable(stderr: &str) -> Option<String> {
+    if let Some(line) = stderr
+        .lines()
+        .find(|line| line.contains("Backend returned HTTP 503 while allocating"))
+    {
+        return Some(line.trim().to_owned());
     }
     // The frames above it quote the code that raises the error, so only a line that starts
     // with the error's name counts. Its wrap may fall inside the URL or between the reason's
     // words, so whitespace is dropped before matching.
-    stderr
+    let at = stderr
         .match_indices("ColabRequestError:")
         .map(|(at, _)| at)
         .filter(|&at| at == 0 || stderr[..at].ends_with('\n'))
-        .last()
-        .is_some_and(|at| {
-            let text: String = stderr[at..].split_whitespace().collect();
-            (text.contains("/tun/m/assign?") || text.contains("/tun/m/assign:"))
-                && text.contains(":ServiceUnavailable")
-        })
+        .last()?;
+    let text = &stderr[at..];
+    let compact: String = text.split_whitespace().collect();
+    let unavailable = (compact.contains("/tun/m/assign?") || compact.contains("/tun/m/assign:"))
+        && compact.contains(":ServiceUnavailable");
+    // The frames tell a reader nothing; the wrap ends each line where it splits the text, so
+    // joining the lines undoes it.
+    unavailable.then(|| {
+        text.lines()
+            .map(|line| line.trim_end_matches('\r'))
+            .collect::<String>()
+            .trim()
+            .to_owned()
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -436,10 +450,13 @@ impl Cli {
                 ));
             } else if e.kind == ErrorKind::Other && allocation_read_timed_out(&out.stderr) {
                 e = e.with_kind(ErrorKind::AllocationTimeout);
-            } else if e.kind == ErrorKind::Other && allocation_unavailable(&out.stderr) {
+            } else if e.kind == ErrorKind::Other
+                && let Some(answer) = allocation_unavailable(&out.stderr)
+            {
                 e = e
                     .with_kind(ErrorKind::AcceleratorUnavailable)
-                    .with("accelerator", accelerator.as_str());
+                    .with("accelerator", accelerator.as_str())
+                    .detail(answer);
             }
             Err(e)
         }
@@ -788,6 +805,10 @@ Read timed out. (read timeout=120)";
         assert!(allocation_read_timed_out(
             "Traceback (most recent call last):\n  File \"client.py\", line 303, in assign\n    raise\nrequests.exceptions.ReadTimeout: HTTPSConnectionPool(host='colab.research.google.com', port=443): Read timed out. (read timeout=120)"
         ));
+        // Releases after 0.8.0 print a message instead of the traceback.
+        assert!(allocation_read_timed_out(
+            "[colab] Allocation request for G4 timed out. Run `colab sessions` to check if an assignment succeeded on the server, or set COLAB_CLI_REQUEST_TIMEOUT to allow a longer wait."
+        ));
         // Source lines shown in a traceback name the exception without being it.
         assert!(!allocation_read_timed_out(
             "│   296 │   │   except (ColabRequestError, requests.exceptions.ReadTimeout) as e: │\nColabRequestError: Failed to issue request POST https://colab.research.google.com/tun/m/assign: Bad Gateway"
@@ -809,32 +830,43 @@ Read timed out. (read timeout=120)";
 
     /// How google-colab-cli 0.8.0 ended a `colab new --gpu G4` with one request
     /// (`COLAB_CLI_ASSIGN_RETRIES=0`) on 2026-12-05: Colab's HTTP 503 escapes as a traceback,
-    /// and the exception line wraps inside the URL.
-    const RICH_UNAVAILABLE: &str = "\
-│ ❱ 238 │   │   │   raise ColabRequestError(                                   │
-│   239 │   │   │   │   f\"Failed to issue request {method} {endpoint}:         │
-│       {response.reason}\",                                                    │
-╰──────────────────────────────────────────────────────────────────────────────╯
-ColabRequestError: Failed to issue request POST
-https://colab.research.google.com/tun/m/assign?nbh=0d1f6a2c_51b7_4c02_9e3a_7f5e2b
-41c9d0........&variant=GPU&accelerator=G4: Service Unavailable
-";
+    /// and the exception line wraps at 80 columns, after a space and inside the URL.
+    const RICH_UNAVAILABLE: &str = concat!(
+        "│ ❱ 238 │   │   │   raise ColabRequestError(                                   │\n",
+        "│   239 │   │   │   │   f\"Failed to issue request {method} {endpoint}:         │\n",
+        "│       {response.reason}\",                                                    │\n",
+        "╰──────────────────────────────────────────────────────────────────────────────╯\n",
+        "ColabRequestError: Failed to issue request POST \n",
+        "https://colab.research.google.com/tun/m/assign?nbh=0d1f6a2c_51b7_4c02_9e3a_7f5e2b\n",
+        "41c9d0........&variant=GPU&accelerator=G4: Service Unavailable\n",
+    );
 
     #[test]
     fn colab_saying_no_machine_is_free_is_told_apart() {
-        assert!(allocation_unavailable(RICH_UNAVAILABLE));
-        assert!(allocation_unavailable(
-            "[colab] Backend returned HTTP 503 while allocating G4. If this is a newly entitled \
-             or first-time Colab account, open https://colab.research.google.com/ once"
-        ));
+        assert_eq!(
+            allocation_unavailable(RICH_UNAVAILABLE).as_deref(),
+            Some(
+                "ColabRequestError: Failed to issue request POST https://colab.research.google.com/tun/m/assign?nbh=0d1f6a2c_51b7_4c02_9e3a_7f5e2b41c9d0........&variant=GPU&accelerator=G4: Service Unavailable"
+            ),
+            "the traceback's frames are left out and the wrap undone"
+        );
+        let later = "[colab] Backend returned HTTP 503 while allocating G4. If this is a newly \
+                     entitled or first-time Colab account, open https://colab.research.google.com/ once";
+        assert_eq!(allocation_unavailable(later).as_deref(), Some(later));
         // Other failures of the same request say nothing about free machines.
-        assert!(!allocation_unavailable(
-            "│   296 │   │   except (ColabRequestError, requests.exceptions.ReadTimeout) as e: │\nColabRequestError: Failed to issue request POST https://colab.research.google.com/tun/m/assign: Bad Gateway"
-        ));
-        assert!(!allocation_unavailable(RICH_READ_TIMEOUT));
-        assert!(!allocation_unavailable(
-            "ColabRequestError: Failed to issue request GET https://colab.research.google.com/tun/m/assignments: Service Unavailable"
-        ));
+        assert_eq!(
+            allocation_unavailable(
+                "│   296 │   │   except (ColabRequestError, requests.exceptions.ReadTimeout) as e: │\nColabRequestError: Failed to issue request POST https://colab.research.google.com/tun/m/assign: Bad Gateway"
+            ),
+            None
+        );
+        assert_eq!(allocation_unavailable(RICH_READ_TIMEOUT), None);
+        assert_eq!(
+            allocation_unavailable(
+                "ColabRequestError: Failed to issue request GET https://colab.research.google.com/tun/m/assignments: Service Unavailable"
+            ),
+            None
+        );
         assert_eq!(
             classify_failure(&out(1, "", RICH_UNAVAILABLE)).kind,
             ErrorKind::Other,
