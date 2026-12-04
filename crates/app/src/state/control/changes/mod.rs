@@ -53,7 +53,7 @@ use crate::{
     i18n::{keys, tr_args},
     state::{
         AccountDialog, AppState, FORWARD_START_PORT, Load, Op, Overlay, ProvisionPhase,
-        SignInStatus, Start, UpdatePhase, key_of, local_url, runtime_label,
+        SignInStatus, Start, UpdatePhase, key_of, local_url, provision::push_step, runtime_label,
     },
 };
 
@@ -1746,7 +1746,7 @@ impl AppState {
             ..
         }) = self.operations.find_mut(id)
         {
-            progress.push(event.clone());
+            push_step(progress, event.clone());
         }
     }
 
