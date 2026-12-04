@@ -90,7 +90,8 @@ pub struct ProvisionSpec {
     #[serde(with = "serde_dur")]
     pub retry_delay: Duration,
     /// How long to keep asking while Colab has no free machine with the accelerator
-    /// (pre-filled from `Defaults`; zero fails on the first such answer).
+    /// (pre-filled from `Defaults`; zero fails on the first such answer). No request goes
+    /// out after it; the answer to the last one can come about 30 s later.
     #[serde(default, with = "serde_dur")]
     pub max_wait: Duration,
     pub on_exhausted: OnExhausted,
@@ -433,6 +434,8 @@ fn run(
     // When the first request Colab answered with "no free machine" was sent, and how many
     // requests it answered so.
     let mut waiting: Option<(SystemTime, u32)> = None;
+    // That answer to the request before this one, while the attempt asks again.
+    let mut refused_by: Option<Error> = None;
     let wait_to_retry = |attempt: u32| {
         events(ProvisionEvent::Retrying {
             attempt: attempt + 1,
@@ -456,9 +459,29 @@ fn run(
     loop {
         cancel.check()?;
         if !listed {
-            before = endpoints(ops.sessions(cancel)?);
+            let list = ops.sessions(cancel)?;
+            if list.iter().any(|s| s.name.as_deref() == Some(name)) {
+                // Another start took the name meanwhile (this one's own runtime is released
+                // and confirmed gone before it asks again): asking under it would overwrite
+                // that runtime's record and leave it billing without one.
+                return Err(
+                    Error::invalid("name", "a session with this name already exists")
+                        .with("value", name),
+                );
+            }
+            before = endpoints(list);
         }
         listed = false;
+        if let (Some(answer), Some((since, _))) = (refused_by.take(), waiting)
+            && clock.now().duration_since(since).unwrap_or_default() >= spec.max_wait
+        {
+            // The listing took the wait past its end.
+            events(ProvisionEvent::AllocationFailed {
+                attempt,
+                error: answer.clone(),
+            });
+            return Err(answer);
+        }
         events(ProvisionEvent::Allocating {
             attempt,
             max_attempts: max,
@@ -478,7 +501,7 @@ fn run(
                 let (since, refused) = waiting.get_or_insert((asked_at, 0));
                 *refused += 1;
                 let waited = clock.now().duration_since(*since).unwrap_or_default();
-                if waited.saturating_add(spec.retry_delay) > spec.max_wait {
+                if waited.saturating_add(spec.retry_delay) >= spec.max_wait {
                     events(ProvisionEvent::AllocationFailed {
                         attempt,
                         error: e.clone(),
@@ -493,6 +516,7 @@ fn run(
                     max_wait: spec.max_wait,
                 });
                 clock.sleep(spec.retry_delay, cancel)?;
+                refused_by = Some(e);
                 continue;
             }
             events(ProvisionEvent::AllocationFailed {
@@ -644,6 +668,11 @@ mod tests {
         watchdog_failures: RefCell<u32>,
         /// The user cancels as Colab answers that no machine is free.
         cancel_on_refusal: Option<CancelToken>,
+        /// The Nth `sessions` call (1-based) is the first to list another start's runtime
+        /// under the name being started.
+        taken_on_listing: Option<usize>,
+        /// Every `sessions` call moves this clock on by this much.
+        slow_listing: Option<(ManualClock, Duration)>,
     }
 
     fn sess(name: Option<&str>, ep: &str) -> ServerSession {
@@ -669,6 +698,12 @@ mod tests {
                 .count();
             if self.orphan_on_listing == Some(listings) {
                 self.live.borrow_mut().push(sess(None, "late-orphan"));
+            }
+            if self.taken_on_listing == Some(listings) {
+                self.live.borrow_mut().push(sess(Some("llm"), "theirs"));
+            }
+            if let Some((clock, takes)) = &self.slow_listing {
+                clock.advance(*takes);
             }
             Ok(self.live.borrow().clone())
         }
@@ -1008,14 +1043,14 @@ mod tests {
     #[test]
     fn waiting_ends_before_it_would_pass_max_wait() {
         let delay = Defaults::default().retry_delay;
-        // Requests go out at 0, 1, 2 and 3 delays; asking once more would end past 3 delays.
+        // Requests go out at 0, 1 and 2 delays; the next would go out as the wait ends.
         let f = Fake {
             creates: RefCell::new(unavailable(10)),
             ..Default::default()
         };
         let (r, ev, _) = run_fake(&f, &waiting_spec(delay * 3), &CancelToken::new());
         assert!(r.unwrap_err().is(ErrorKind::AcceleratorUnavailable));
-        assert_eq!(creates(&f), 4);
+        assert_eq!(creates(&f), 3);
         assert!(matches!(
             ev.as_slice(),
             [
@@ -1054,6 +1089,61 @@ mod tests {
         assert!(r.unwrap_err().is(ErrorKind::AllocationTimeout));
         assert!(!f.log.borrow().iter().any(|l| l.starts_with("reap")));
         assert!(f.live.borrow().iter().any(|s| s.endpoint == "late-orphan"));
+    }
+
+    #[test]
+    fn a_name_another_start_took_while_waiting_ends_the_start() {
+        // The listing before the second request is the first to show it.
+        let f = Fake {
+            creates: RefCell::new(unavailable(3)),
+            taken_on_listing: Some(2),
+            ..Default::default()
+        };
+        let (r, _, _) = run_fake(
+            &f,
+            &waiting_spec(Duration::from_secs(30 * 60)),
+            &CancelToken::new(),
+        );
+        assert!(r.unwrap_err().is(ErrorKind::InvalidInput));
+        assert_eq!(creates(&f), 1, "nothing was asked for under the taken name");
+        assert!(
+            !f.log
+                .borrow()
+                .iter()
+                .any(|l| l.starts_with("stop") || l.starts_with("reap"))
+        );
+        assert!(f.live.borrow().iter().any(|s| s.endpoint == "theirs"));
+    }
+
+    #[test]
+    fn no_request_goes_out_once_the_wait_is_over() {
+        // Listings take longer than the wait has left after the retry delay.
+        let delay = Defaults::default().retry_delay;
+        let clock = ManualClock::fixed();
+        let f = Fake {
+            creates: RefCell::new(unavailable(3)),
+            slow_listing: Some((clock.clone(), delay + delay / 4)),
+            ..Default::default()
+        };
+        let events = RefCell::new(Vec::new());
+        let r = provision(
+            &f,
+            &waiting_spec(delay * 2),
+            SessionLimit::default(),
+            &clock,
+            &CancelToken::new(),
+            &|e| events.borrow_mut().push(e),
+        );
+        assert!(r.unwrap_err().is(ErrorKind::AcceleratorUnavailable));
+        assert_eq!(creates(&f), 1);
+        assert!(matches!(
+            events.borrow().as_slice(),
+            [
+                ..,
+                ProvisionEvent::AllocationFailed { attempt: 1, .. },
+                ProvisionEvent::Failed { .. }
+            ]
+        ));
     }
 
     #[test]
