@@ -19,12 +19,15 @@
 //! * Every stop is confirmed with `colab sessions`; an unverifiable release is
 //!   reported as [`ErrorKind::OrphanSuspected`] instead of being ignored.
 //! * `NotEntitled` (and auth/installation problems) abort immediately.
+//! * Starts run side by side, but a failed one looks for what it left only
+//!   while no other start's request is open ([`AllocationGate`]).
 
 use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+use crate::allocations::AllocationGate;
 use crate::cli::StopOutcome;
 use crate::clock::{CancelToken, Clock, serde_dur};
 use crate::error::{Error, ErrorKind, Result};
@@ -44,13 +47,13 @@ pub const KILL_SETTLE: Duration = Duration::from_secs(10);
 
 /// Caps how many sessions the app keeps on one account, so a retry loop can
 /// never fan out into many billed VMs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionLimit {
     /// `max_concurrent_sessions` (user-editable, default 2).
     pub max_concurrent: u32,
-    /// Slots held by other provisioning runs of this app that have not
-    /// created their session yet.
-    pub reserved: u32,
+    /// Names of the other starts of this app under way. Each holds a place
+    /// until its runtime is listed under its name, and then counts as that.
+    pub starting: Vec<String>,
 }
 
 impl Default for SessionLimit {
@@ -241,6 +244,8 @@ pub trait ProvisionOps {
         policy: &GuardPolicy,
         cancel: &CancelToken,
     ) -> Result<Option<WatchdogInfo>>;
+    /// Shared by every start of the backend.
+    fn gate(&self) -> &AllocationGate;
 }
 
 fn aborts_immediately(kind: ErrorKind) -> bool {
@@ -315,6 +320,7 @@ fn cleanup_failed_create(
     before: &BTreeSet<String>,
     events: &dyn Fn(ProvisionEvent),
 ) -> Result<()> {
+    let _alone = ops.gate().clean_up();
     let nc = CancelToken::new();
     let list = ops.sessions(&nc).map_err(|e| {
         Error::new(ErrorKind::OrphanSuspected)
@@ -359,10 +365,11 @@ fn cleanup_killed_create(
 /// Runs the provisioning loop. Emits every step through `events`; also emits
 /// `Failed` before returning an error (except for cancellation).
 ///
-/// Named sessions already on the account plus `limit.reserved` must stay
-/// below `limit.max_concurrent`, otherwise `SessionLimitReached` is returned
-/// before anything is created. (`[?]` runtimes the app did not create do not
-/// count; a rejected VM is released before the next attempt.)
+/// Named sessions already on the account plus the other starts in
+/// `limit.starting` must stay below `limit.max_concurrent`, otherwise
+/// `SessionLimitReached` is returned before anything is created. (`[?]`
+/// runtimes the app did not create do not count; a rejected VM is released
+/// before the next attempt.)
 pub fn provision(
     ops: &dyn ProvisionOps,
     spec: &ProvisionSpec,
@@ -399,8 +406,13 @@ fn run(
             Error::invalid("name", "a session with this name already exists").with("value", name),
         );
     }
-    let named = existing.iter().filter(|s| s.name.is_some()).count() as u32;
-    if named + limit.reserved >= limit.max_concurrent.max(1) {
+    let named: BTreeSet<&str> = existing.iter().filter_map(|s| s.name.as_deref()).collect();
+    let others = limit
+        .starting
+        .iter()
+        .filter(|other| !named.contains(other.as_str()))
+        .count();
+    if (named.len() + others) as u32 >= limit.max_concurrent.max(1) {
         return Err(Error::new(ErrorKind::SessionLimitReached).with("limit", limit.max_concurrent));
     }
     let mut before: BTreeSet<String> = existing.into_iter().map(|s| s.endpoint).collect();
@@ -429,7 +441,11 @@ fn run(
             attempt,
             max_attempts: max,
         });
-        if let Err(e) = ops.create(name, spec.accelerator, spec.high_mem, cancel) {
+        let created = {
+            let _open = ops.gate().open(cancel)?;
+            ops.create(name, spec.accelerator, spec.high_mem, cancel)
+        };
+        if let Err(e) = created {
             if e.kind == ErrorKind::Cancelled {
                 events(ProvisionEvent::Reconciling { attempt });
                 cleanup_killed_create(ops, name, &before, clock, events)?;
@@ -564,6 +580,7 @@ mod tests {
     use crate::clock::ManualClock;
     use std::cell::RefCell;
     use std::collections::VecDeque;
+    use std::sync::mpsc;
 
     /// Scripted fake: each `create` pops a behaviour.
     #[derive(Default)]
@@ -584,6 +601,7 @@ mod tests {
         vram: RefCell<Option<u32>>,
         /// The next N watchdog starts fail.
         watchdog_failures: RefCell<u32>,
+        gate: AllocationGate,
     }
 
     fn sess(name: Option<&str>, ep: &str) -> ServerSession {
@@ -689,6 +707,150 @@ mod tests {
                 armed: true,
             }))
         }
+        fn gate(&self) -> &AllocationGate {
+            &self.gate
+        }
+    }
+
+    /// What a start does in [`a_failed_start_never_takes_another_starts_runtime_for_its_own`].
+    enum Role {
+        /// Gets a runtime that stays unnamed until `record` says the CLI may record it.
+        Gets {
+            assigned: mpsc::Sender<()>,
+            record: mpsc::Receiver<()>,
+        },
+        /// Says it is asking, then fails once `other` says the other start has its runtime.
+        Fails {
+            asking: mpsc::Sender<()>,
+            other: mpsc::Receiver<()>,
+        },
+    }
+
+    /// One start on an account that other starts of the same app share.
+    struct Racer<'a> {
+        role: Role,
+        live: &'a std::sync::Mutex<Vec<ServerSession>>,
+        reaped: &'a std::sync::Mutex<Vec<String>>,
+        gate: &'a AllocationGate,
+    }
+
+    impl ProvisionOps for Racer<'_> {
+        fn sessions(&self, _: &CancelToken) -> Result<Vec<ServerSession>> {
+            Ok(self.live.lock().unwrap().clone())
+        }
+        fn create(&self, name: &str, _: Accelerator, _: bool, _: &CancelToken) -> Result<()> {
+            match &self.role {
+                Role::Gets { assigned, record } => {
+                    self.live.lock().unwrap().push(sess(None, "ep-other"));
+                    assigned.send(()).unwrap();
+                    record.recv().unwrap();
+                    for s in self.live.lock().unwrap().iter_mut() {
+                        if s.endpoint == "ep-other" {
+                            s.name = Some(name.to_owned());
+                        }
+                    }
+                    Ok(())
+                }
+                Role::Fails { asking, other } => {
+                    asking.send(()).unwrap();
+                    other.recv().unwrap();
+                    Err(Error::new(ErrorKind::Other))
+                }
+            }
+        }
+        fn probe(&self, _: &str, _: &CancelToken) -> Result<Hardware> {
+            Ok(Hardware::default())
+        }
+        fn stop(&self, name: &str, _: &CancelToken) -> Result<StopOutcome> {
+            self.live
+                .lock()
+                .unwrap()
+                .retain(|s| s.name.as_deref() != Some(name));
+            Ok(StopOutcome::Terminated)
+        }
+        fn reap(&self, endpoint: &str, _: &CancelToken) -> Result<bool> {
+            self.reaped.lock().unwrap().push(endpoint.to_owned());
+            self.live.lock().unwrap().retain(|s| s.endpoint != endpoint);
+            Ok(true)
+        }
+        fn start_watchdog(
+            &self,
+            _: &str,
+            _: &GuardPolicy,
+            _: &CancelToken,
+        ) -> Result<Option<WatchdogInfo>> {
+            Ok(None)
+        }
+        fn gate(&self) -> &AllocationGate {
+            self.gate
+        }
+    }
+
+    #[test]
+    fn a_failed_start_never_takes_another_starts_runtime_for_its_own() {
+        let live = std::sync::Mutex::new(Vec::new());
+        let reaped = std::sync::Mutex::new(Vec::new());
+        let gate = AllocationGate::default();
+        let (asking, asked) = mpsc::channel();
+        let (go, other) = mpsc::channel();
+        let (assigned, got) = mpsc::channel();
+        let (written, record) = mpsc::channel();
+        let one_try = |name: &str| ProvisionSpec {
+            max_attempts: 1,
+            ..ProvisionSpec::new(name, Accelerator::T4, &crate::defaults::Defaults::default())
+        };
+        let start = |ops: &Racer<'_>, name: &str| {
+            provision(
+                ops,
+                &one_try(name),
+                SessionLimit::default(),
+                &ManualClock::fixed(),
+                &CancelToken::new(),
+                &|_| {},
+            )
+        };
+        std::thread::scope(|scope| {
+            let (live, reaped, gate) = (&live, &reaped, &gate);
+            let failing = scope.spawn(move || {
+                let ops = Racer {
+                    role: Role::Fails { asking, other },
+                    live,
+                    reaped,
+                    gate,
+                };
+                start(&ops, "first")
+            });
+            // The failing start listed the account before the other start's runtime existed.
+            asked.recv().unwrap();
+            let getting = scope.spawn(move || {
+                let ops = Racer {
+                    role: Role::Gets { assigned, record },
+                    live,
+                    reaped,
+                    gate,
+                };
+                start(&ops, "second")
+            });
+            got.recv().unwrap();
+            go.send(()).unwrap();
+            // Long enough for the failed start to look for what it left, had it not to wait.
+            std::thread::sleep(Duration::from_millis(300));
+            let released_meanwhile = reaped.lock().unwrap().clone();
+            written.send(()).unwrap();
+            assert!(failing.join().unwrap().unwrap_err().is(ErrorKind::Other));
+            let second = getting.join().unwrap();
+            assert!(
+                released_meanwhile.is_empty(),
+                "the other start's unnamed runtime was released: {released_meanwhile:?}"
+            );
+            assert_eq!(second.unwrap().name, "second");
+        });
+        assert!(reaped.lock().unwrap().is_empty());
+        assert_eq!(
+            live.lock().unwrap()[0].name.as_deref(),
+            Some("second"),
+            "the other start's runtime is left running"
+        );
     }
 
     fn spec(min: Option<u32>, attempts: u32, on: OnExhausted) -> ProvisionSpec {
@@ -1031,21 +1193,36 @@ mod tests {
         f.live.borrow_mut().push(sess(None, "browser"));
         let clock = ManualClock::fixed();
         let s = spec(None, 3, OnExhausted::StopAndFail);
-        let limit = SessionLimit {
+        let limit = |starting: &[&str]| SessionLimit {
             max_concurrent: 2,
-            reserved: 1,
+            starting: starting.iter().map(|name| (*name).to_owned()).collect(),
         };
-        let err = provision(&f, &s, limit, &clock, &CancelToken::new(), &|_| {}).unwrap_err();
+        let err = provision(
+            &f,
+            &s,
+            limit(&["pending"]),
+            &clock,
+            &CancelToken::new(),
+            &|_| {},
+        )
+        .unwrap_err();
         assert!(err.is(ErrorKind::SessionLimitReached));
         assert_eq!(err.param("limit"), Some("2"));
         assert!(!f.log.borrow().contains(&"create".to_owned()));
-        // The unmanaged `[?]` runtime does not count against the cap.
+        // The unmanaged `[?]` runtime does not count against the cap, and another start whose
+        // runtime is listed under its name already counts once.
         f.creates.borrow_mut().push_back(Ok(15_360));
-        let limit = SessionLimit {
-            max_concurrent: 2,
-            reserved: 0,
-        };
-        assert!(provision(&f, &s, limit, &clock, &CancelToken::new(), &|_| {}).is_ok());
+        assert!(
+            provision(
+                &f,
+                &s,
+                limit(&["other"]),
+                &clock,
+                &CancelToken::new(),
+                &|_| {}
+            )
+            .is_ok()
+        );
     }
 
     #[test]
