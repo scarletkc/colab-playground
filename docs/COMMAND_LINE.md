@@ -158,8 +158,9 @@ app and does nothing on its own: it never starts the app, signs in or runs `cola
   runtime limit, spending cap, balance floor, idle stop or session limit): those stay with you in
   the window. A start can begin while others are under way, from the window or the command line,
   each with its own operation, but not under the name of one of them. Without `--name` a name is
-  made up, and a start after a preview uses the name it showed. The preview holds `account`
-  (`id`, `email`), `name`, `accelerator`, `high_mem`,
+  made up, and a start after a preview uses the name it showed unless another runtime or start
+  took it meanwhile: a preview holds no name, so give `--name` when the name matters. The preview
+  holds `account` (`id`, `email`), `name`, `accelerator`, `high_mem`,
   `min_vram_mib`, `attempts`, `estimated_rate_cu_per_hour` (an estimate, `≈` in the window) with
   `rate_source` (`measured`, by the app on this hardware at `rate_measured_at`, or `published` by
   other users), `policy` (when it stops on its own:

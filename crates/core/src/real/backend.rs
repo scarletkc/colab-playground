@@ -706,7 +706,8 @@ impl Backend for RealBackend {
             .into_iter()
             .find(|p| p.manifest.id == plugin)
             .ok_or_else(|| Error::new(ErrorKind::PluginNotFound).with("plugin", plugin))?;
-        let taken = st.ledger.names();
+        let mut taken = st.ledger.names();
+        taken.extend(st.starting.iter().cloned());
         Ok(run_template(&info, &st.defaults, &taken))
     }
 
