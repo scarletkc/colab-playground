@@ -11,8 +11,9 @@
 //!   CLI then waits about ten minutes before giving up. The request may still
 //!   allocate a VM (recorded by name if the CLI got the reply just before the
 //!   kill, or a `[?]` assignment otherwise), so the account is checked right
-//!   away and again after [`KILL_SETTLE`], and whatever appeared is stopped or
-//!   reaped. A cancellation that lands after `new` returned stops its VM.
+//!   away (unless another start's request is open) and again after
+//!   [`KILL_SETTLE`], and whatever appeared by then is stopped or reaped. A
+//!   cancellation that lands after `new` returned stops its VM.
 //! * After a failed `new`, any VM it allocated anyway is stopped (by name) or
 //!   reaped (by endpoint, for `[?]` assignments that appeared meanwhile). A
 //!   `new` that timed out or got no answer gets the same two looks as a kill.
@@ -27,7 +28,7 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use crate::allocations::AllocationGate;
+use crate::allocations::{AllocationGate, Cleanup};
 use crate::cli::StopOutcome;
 use crate::clock::{CancelToken, Clock, serde_dur};
 use crate::error::{Error, ErrorKind, Result};
@@ -325,33 +326,34 @@ fn cleanup_failed_create(
     before: &BTreeSet<String>,
     events: &dyn Fn(ProvisionEvent),
 ) -> Result<()> {
-    let nc = CancelToken::new();
-    let listed = || {
-        ops.sessions(&nc).map_err(|e| {
-            Error::new(ErrorKind::OrphanSuspected)
-                .detail(format!("could not verify after a failed `colab new`: {e}"))
-        })
-    };
-    let new_unnamed = |list: &[ServerSession]| -> BTreeSet<String> {
-        list.iter()
-            .filter(|s| s.name.is_none() && !before.contains(&s.endpoint))
-            .map(|s| s.endpoint.clone())
-            .collect()
-    };
-    let (_alone, mine) = match ops.gate().try_clean_up() {
+    let (alone, mine) = match ops.gate().try_clean_up() {
         Some(alone) => (alone, None),
         None => {
-            let mine = new_unnamed(&listed()?);
+            let mine = new_unnamed(&listed_for_cleanup(ops)?, before);
             (ops.gate().clean_up(), Some(mine))
         }
     };
-    let list = listed()?;
+    release_leftovers(&alone, ops, name, before, mine.as_ref(), events)
+}
+
+/// Stops a VM recorded under `name` and reaps the unnamed runtimes that were
+/// not listed before, of those only the ones in `mine` when it is given.
+fn release_leftovers(
+    _alone: &Cleanup<'_>,
+    ops: &dyn ProvisionOps,
+    name: &str,
+    before: &BTreeSet<String>,
+    mine: Option<&BTreeSet<String>>,
+    events: &dyn Fn(ProvisionEvent),
+) -> Result<()> {
+    let list = listed_for_cleanup(ops)?;
     if list.iter().any(|s| s.name.as_deref() == Some(name)) {
         release(ops, name)?;
     }
-    for endpoint in new_unnamed(&list)
+    let nc = CancelToken::new();
+    for endpoint in new_unnamed(&list, before)
         .into_iter()
-        .filter(|endpoint| mine.as_ref().is_none_or(|mine| mine.contains(endpoint)))
+        .filter(|endpoint| mine.is_none_or(|mine| mine.contains(endpoint)))
     {
         let released = ops.reap(&endpoint, &nc).unwrap_or(false);
         events(ProvisionEvent::OrphanDetected {
@@ -365,11 +367,29 @@ fn cleanup_failed_create(
     Ok(())
 }
 
+fn listed_for_cleanup(ops: &dyn ProvisionOps) -> Result<Vec<ServerSession>> {
+    ops.sessions(&CancelToken::new()).map_err(|e| {
+        Error::new(ErrorKind::OrphanSuspected)
+            .detail(format!("could not verify after a failed `colab new`: {e}"))
+    })
+}
+
+fn new_unnamed(list: &[ServerSession], before: &BTreeSet<String>) -> BTreeSet<String> {
+    list.iter()
+        .filter(|s| s.name.is_none() && !before.contains(&s.endpoint))
+        .map(|s| s.endpoint.clone())
+        .collect()
+}
+
 /// Cleans up after a `colab new` whose request was abandoned without an answer
-/// (killed by a cancel or at its time limit, or given up by the CLI): the
-/// request may still allocate a VM after the first look, so the account is
-/// checked again after [`KILL_SETTLE`]. Neither the wait nor the checks can be
-/// cancelled.
+/// (killed by a cancel or at its time limit, or given up by the CLI). The
+/// request may still get a VM up to [`KILL_SETTLE`] later, so the account is
+/// looked at right away and again then; what turns up after that is not this
+/// request's. While another start's request is open the first look is skipped:
+/// nothing could be released before that request returns, and waiting for it
+/// first would move the second look past the wait, where a runtime opened in
+/// the browser meanwhile would be taken for this request's. Neither the wait
+/// nor the looks can be cancelled.
 fn cleanup_killed_create(
     ops: &dyn ProvisionOps,
     name: &str,
@@ -377,7 +397,9 @@ fn cleanup_killed_create(
     clock: &dyn Clock,
     events: &dyn Fn(ProvisionEvent),
 ) -> Result<()> {
-    cleanup_failed_create(ops, name, before, events)?;
+    if let Some(alone) = ops.gate().try_clean_up() {
+        release_leftovers(&alone, ops, name, before, None, events)?;
+    }
     let _ = clock.sleep(KILL_SETTLE, &CancelToken::new());
     cleanup_failed_create(ops, name, before, events)
 }
@@ -739,8 +761,10 @@ mod tests {
             assigned: mpsc::Sender<()>,
             record: mpsc::Receiver<()>,
         },
-        /// Says it is asking, then fails once `other` says the other start has its runtime.
+        /// Says it is asking, then fails with `kind` once `other` says the other start has
+        /// its runtime.
         Fails {
+            kind: ErrorKind,
             asking: mpsc::Sender<()>,
             other: mpsc::Receiver<()>,
         },
@@ -777,10 +801,14 @@ mod tests {
                     }
                     Ok(())
                 }
-                Role::Fails { asking, other } => {
+                Role::Fails {
+                    kind,
+                    asking,
+                    other,
+                } => {
                     asking.send(()).unwrap();
                     other.recv().unwrap();
-                    Err(Error::new(ErrorKind::Other))
+                    Err(Error::new(*kind))
                 }
             }
         }
@@ -812,10 +840,36 @@ mod tests {
         }
     }
 
+    /// A VM that an abandoned request got after all turns up while the start waits out
+    /// [`KILL_SETTLE`].
+    struct LateVm<'a> {
+        clock: ManualClock,
+        live: &'a std::sync::Mutex<Vec<ServerSession>>,
+    }
+
+    impl Clock for LateVm<'_> {
+        fn now(&self) -> SystemTime {
+            self.clock.now()
+        }
+        fn sleep(&self, duration: Duration, cancel: &CancelToken) -> Result<()> {
+            if duration == KILL_SETTLE {
+                self.live.lock().unwrap().push(sess(None, "ep-late"));
+            }
+            self.clock.sleep(duration, cancel)
+        }
+    }
+
     /// Also covers a runtime opened in the browser while the failed start waits for the other
-    /// start's request: it is not one it may have left.
+    /// start's request: it is not one it may have left. A request abandoned without an answer
+    /// gets a second look, which still finds the VM it got by then.
     #[test]
     fn a_failed_start_never_takes_another_starts_runtime_for_its_own() {
+        for kind in [ErrorKind::Other, ErrorKind::Cancelled, ErrorKind::Timeout] {
+            a_start_fails_beside_another(kind);
+        }
+    }
+
+    fn a_start_fails_beside_another(kind: ErrorKind) {
         let live = std::sync::Mutex::new(Vec::new());
         let reaped = std::sync::Mutex::new(Vec::new());
         let gate = AllocationGate::default();
@@ -833,7 +887,10 @@ mod tests {
                 ops,
                 &one_try(name),
                 SessionLimit::default(),
-                &ManualClock::fixed(),
+                &LateVm {
+                    clock: ManualClock::fixed(),
+                    live: ops.live,
+                },
                 &CancelToken::new(),
                 &|_| {},
             )
@@ -842,7 +899,11 @@ mod tests {
             let (live, reaped, gate) = (&live, &reaped, &gate);
             let failing = scope.spawn(move || {
                 let ops = Racer {
-                    role: Role::Fails { asking, other },
+                    role: Role::Fails {
+                        kind,
+                        asking,
+                        other,
+                    },
                     live,
                     reaped,
                     gate,
@@ -873,21 +934,28 @@ mod tests {
             std::thread::sleep(Duration::from_millis(300));
             let released_meanwhile = reaped.lock().unwrap().clone();
             written.send(()).unwrap();
-            assert!(failing.join().unwrap().unwrap_err().is(ErrorKind::Other));
+            assert!(failing.join().unwrap().unwrap_err().is(kind), "{kind:?}");
             let second = getting.join().unwrap();
             assert!(
                 released_meanwhile.is_empty(),
-                "the other start's unnamed runtime was released: {released_meanwhile:?}"
+                "{kind:?}: the other start's unnamed runtime was released: {released_meanwhile:?}"
             );
             assert_eq!(second.unwrap().name, "second");
         });
         let released = reaped.lock().unwrap().clone();
-        assert!(released.is_empty(), "{released:?}");
+        let late: &[&str] = if kind == ErrorKind::Other {
+            &[]
+        } else {
+            &["ep-late"]
+        };
+        assert_eq!(released, late, "{kind:?}");
         let live = live.lock().unwrap();
         assert_eq!(
-            live.iter().map(|s| s.name.as_deref()).collect::<Vec<_>>(),
-            [Some("second"), None],
-            "the other start's runtime and the one opened in the browser are left running"
+            live.iter()
+                .map(|s| (s.name.as_deref(), s.endpoint.as_str()))
+                .collect::<Vec<_>>(),
+            [(Some("second"), "ep-other"), (None, "ep-browser")],
+            "{kind:?}: the other start's runtime and the one opened in the browser are left running"
         );
     }
 
