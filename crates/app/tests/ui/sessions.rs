@@ -328,6 +328,15 @@ fn a_second_runtime_starts_while_the_first_is_still_starting(cx: &mut TestAppCon
         );
         assert!(state.session_limit_reached().is_none(), "Start is offered");
         state.edit_new_session(|spec| spec.accelerator = Accelerator::T4, cx);
+        // Not under the name of the start under way: the CLI would keep one record of the two.
+        state.start_provision("first".into(), cx);
+        let refused = state.new_session().map(|session| session.phase.clone());
+        assert!(
+            matches!(&refused, Some(ProvisionPhase::Failed(error)) if error.kind == ErrorKind::InvalidInput),
+            "{refused:?}"
+        );
+        assert_eq!(state.starts().len(), 1, "no second start under that name");
+        state.edit_again(cx);
         state.start_provision("second".into(), cx);
         state.close_overlay(cx);
         assert_eq!(

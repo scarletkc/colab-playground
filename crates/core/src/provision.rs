@@ -314,32 +314,52 @@ pub fn release(ops: &dyn ProvisionOps, name: &str) -> Result<()> {
 
 /// Cleans up after a failed `colab new`: stops a VM recorded under `name` and
 /// reaps `[?]` assignments that were not present before.
+///
+/// Another start's runtime is unnamed while its request is open, so this
+/// waits until none is ([`AllocationGate`]). What may be this start's is
+/// decided before the wait: a runtime that turned up only during it, as one
+/// opened in the browser does, is never taken for a leftover.
 fn cleanup_failed_create(
     ops: &dyn ProvisionOps,
     name: &str,
     before: &BTreeSet<String>,
     events: &dyn Fn(ProvisionEvent),
 ) -> Result<()> {
-    let _alone = ops.gate().clean_up();
     let nc = CancelToken::new();
-    let list = ops.sessions(&nc).map_err(|e| {
-        Error::new(ErrorKind::OrphanSuspected)
-            .detail(format!("could not verify after a failed `colab new`: {e}"))
-    })?;
+    let listed = || {
+        ops.sessions(&nc).map_err(|e| {
+            Error::new(ErrorKind::OrphanSuspected)
+                .detail(format!("could not verify after a failed `colab new`: {e}"))
+        })
+    };
+    let new_unnamed = |list: &[ServerSession]| -> BTreeSet<String> {
+        list.iter()
+            .filter(|s| s.name.is_none() && !before.contains(&s.endpoint))
+            .map(|s| s.endpoint.clone())
+            .collect()
+    };
+    let (_alone, mine) = match ops.gate().try_clean_up() {
+        Some(alone) => (alone, None),
+        None => {
+            let mine = new_unnamed(&listed()?);
+            (ops.gate().clean_up(), Some(mine))
+        }
+    };
+    let list = listed()?;
     if list.iter().any(|s| s.name.as_deref() == Some(name)) {
         release(ops, name)?;
     }
-    for s in list
-        .iter()
-        .filter(|s| s.name.is_none() && !before.contains(&s.endpoint))
+    for endpoint in new_unnamed(&list)
+        .into_iter()
+        .filter(|endpoint| mine.as_ref().is_none_or(|mine| mine.contains(endpoint)))
     {
-        let released = ops.reap(&s.endpoint, &nc).unwrap_or(false);
+        let released = ops.reap(&endpoint, &nc).unwrap_or(false);
         events(ProvisionEvent::OrphanDetected {
-            endpoint: s.endpoint.clone(),
+            endpoint: endpoint.clone(),
             released,
         });
         if !released {
-            return Err(Error::new(ErrorKind::OrphanSuspected).with("endpoint", &s.endpoint));
+            return Err(Error::new(ErrorKind::OrphanSuspected).with("endpoint", &endpoint));
         }
     }
     Ok(())
@@ -732,11 +752,17 @@ mod tests {
         live: &'a std::sync::Mutex<Vec<ServerSession>>,
         reaped: &'a std::sync::Mutex<Vec<String>>,
         gate: &'a AllocationGate,
+        /// Told after each listing.
+        listed: Option<mpsc::Sender<()>>,
     }
 
     impl ProvisionOps for Racer<'_> {
         fn sessions(&self, _: &CancelToken) -> Result<Vec<ServerSession>> {
-            Ok(self.live.lock().unwrap().clone())
+            let list = self.live.lock().unwrap().clone();
+            if let Some(listed) = &self.listed {
+                let _ = listed.send(());
+            }
+            Ok(list)
         }
         fn create(&self, name: &str, _: Accelerator, _: bool, _: &CancelToken) -> Result<()> {
             match &self.role {
@@ -786,6 +812,8 @@ mod tests {
         }
     }
 
+    /// Also covers a runtime opened in the browser while the failed start waits for the other
+    /// start's request: it is not one it may have left.
     #[test]
     fn a_failed_start_never_takes_another_starts_runtime_for_its_own() {
         let live = std::sync::Mutex::new(Vec::new());
@@ -795,6 +823,7 @@ mod tests {
         let (go, other) = mpsc::channel();
         let (assigned, got) = mpsc::channel();
         let (written, record) = mpsc::channel();
+        let (listed, looked) = mpsc::channel();
         let one_try = |name: &str| ProvisionSpec {
             max_attempts: 1,
             ..ProvisionSpec::new(name, Accelerator::T4, &crate::defaults::Defaults::default())
@@ -817,23 +846,30 @@ mod tests {
                     live,
                     reaped,
                     gate,
+                    listed: Some(listed),
                 };
                 start(&ops, "first")
             });
             // The failing start listed the account before the other start's runtime existed.
             asked.recv().unwrap();
+            while looked.try_recv().is_ok() {}
             let getting = scope.spawn(move || {
                 let ops = Racer {
                     role: Role::Gets { assigned, record },
                     live,
                     reaped,
                     gate,
+                    listed: None,
                 };
                 start(&ops, "second")
             });
             got.recv().unwrap();
             go.send(()).unwrap();
-            // Long enough for the failed start to look for what it left, had it not to wait.
+            // The failed start looks at what it may have left before it waits, which
+            // without that look happens only once the other start's request is over.
+            let _ = looked.recv_timeout(Duration::from_secs(10));
+            live.lock().unwrap().push(sess(None, "ep-browser"));
+            // Long enough for the failed start to release what it found, had it not to wait.
             std::thread::sleep(Duration::from_millis(300));
             let released_meanwhile = reaped.lock().unwrap().clone();
             written.send(()).unwrap();
@@ -845,11 +881,13 @@ mod tests {
             );
             assert_eq!(second.unwrap().name, "second");
         });
-        assert!(reaped.lock().unwrap().is_empty());
+        let released = reaped.lock().unwrap().clone();
+        assert!(released.is_empty(), "{released:?}");
+        let live = live.lock().unwrap();
         assert_eq!(
-            live.lock().unwrap()[0].name.as_deref(),
-            Some("second"),
-            "the other start's runtime is left running"
+            live.iter().map(|s| s.name.as_deref()).collect::<Vec<_>>(),
+            [Some("second"), None],
+            "the other start's runtime and the one opened in the browser are left running"
         );
     }
 

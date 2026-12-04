@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use colab_playground_core::{
     Error, ErrorKind,
+    allocations::being_started,
     backend::accelerator_prefix,
     provision::{ProvisionEvent, ProvisionOutcome, ProvisionSpec},
 };
@@ -130,6 +131,13 @@ impl AppState {
         self.ops.any_of(|op| matches!(op, Op::Provision(_)))
     }
 
+    /// Whether a start under `name` is under way, so another one under it would be refused.
+    pub(super) fn is_being_started(&self, name: &str) -> bool {
+        self.starts.iter().any(|start| {
+            start.session.phase == ProvisionPhase::Running && start.session.spec.name == name
+        })
+    }
+
     /// The mock's clock in demo mode and tests, never the wall clock.
     pub fn backend_now(&self) -> Option<SystemTime> {
         self.backend.as_ref().ok().map(|backend| backend.now())
@@ -249,6 +257,14 @@ impl AppState {
         };
         if let Err(error) = session.spec.validate() {
             session.phase = ProvisionPhase::Failed(error);
+            cx.notify();
+            return;
+        }
+        let name = session.spec.name.clone();
+        if self.is_being_started(&name) {
+            if let Some(session) = &mut self.new_session {
+                session.phase = ProvisionPhase::Failed(being_started(&name));
+            }
             cx.notify();
             return;
         }

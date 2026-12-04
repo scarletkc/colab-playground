@@ -26,15 +26,17 @@ pub fn starting_limit(
     name: &str,
 ) -> Result<SessionLimit> {
     if starting.iter().any(|other| other == name) {
-        return Err(
-            Error::invalid("name", "a session with this name is being started already")
-                .with("value", name),
-        );
+        return Err(being_started(name));
     }
     Ok(SessionLimit {
         starting: starting.to_vec(),
         ..limit
     })
+}
+
+/// Why a start of `name` cannot begin while another start of that name is under way.
+pub fn being_started(name: &str) -> Error {
+    Error::invalid("name", "a session with this name is being started already").with("value", name)
 }
 
 /// One per backend: starts run only on the active account, which does not change while one runs.
@@ -74,6 +76,16 @@ impl AllocationGate {
         }
         state.open += 1;
         Ok(OpenRequest(self))
+    }
+
+    /// A cleanup right away, when no request is open and no other cleanup runs.
+    pub fn try_clean_up(&self) -> Option<Cleanup<'_>> {
+        let mut state = self.lock();
+        if state.cleaning || state.open > 0 {
+            return None;
+        }
+        state.cleaning = true;
+        Some(Cleanup(self))
     }
 
     /// Waits until no request is open and no other cleanup runs. It cannot be cancelled: what a

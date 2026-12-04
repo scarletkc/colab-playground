@@ -973,6 +973,17 @@ fn a_start_runs_beside_another_but_not_while_the_form_is_open(cx: &mut TestAppCo
     let mut app = TestApp::with(cx, changes_allowed(CHANGES_ALLOWED, MockScenario::single()));
     on_sessions(&mut app);
     let (_, first) = followed(ask(&mut app, start(Some(Accelerator::T4), None, true)));
+    let first_name = app.read(|state, _| state.starts()[0].session.spec.name.clone());
+    for yes in [false, true] {
+        assert_eq!(
+            refusal(ask(
+                &mut app,
+                start(Some(Accelerator::L4), Some(&first_name), yes)
+            )),
+            Code::InvalidRequest,
+            "not under the name of a start under way, also in a preview"
+        );
+    }
     let preview = data(ask(&mut app, start(Some(Accelerator::L4), None, false)));
     let limit = &preview["preview"]["session_limit"];
     assert_eq!(
@@ -985,7 +996,6 @@ fn a_start_runs_beside_another_but_not_while_the_form_is_open(cx: &mut TestAppCo
         .as_str()
         .expect("a name")
         .to_owned();
-    let first_name = app.read(|state, _| state.starts()[0].session.spec.name.clone());
     assert_ne!(name, first_name, "not the name of the start under way");
     let (second_op, second) = followed(ask(&mut app, start(Some(Accelerator::L4), None, true)));
     assert_eq!(second_op["state"], "running");

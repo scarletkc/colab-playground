@@ -536,6 +536,16 @@ impl AppState {
         }
         spec.validate()
             .map_err(|error| Refusal::new(Code::InvalidRequest, error.to_string()))?;
+        // Refused here, so a preview says what the start would do; core refuses it too.
+        if self.is_being_started(&spec.name) {
+            return Err(Refusal::new(
+                Code::InvalidRequest,
+                format!(
+                    "{} is being started already; wait for it, cancel it, or give another --name",
+                    spec.name
+                ),
+            ));
+        }
         if !args.yes {
             let preview = self.start_preview(&account, email.as_deref(), &spec);
             return Ok(self.reply(Body::Preview(Preview::Start(preview))));
