@@ -392,11 +392,16 @@ fn release_leftovers(
     Ok(())
 }
 
+/// Asked twice, as a cleanup that cannot list the account stops nothing, not
+/// even a runtime recorded under the start's name.
 fn listed_for_cleanup(ops: &dyn ProvisionOps) -> Result<Vec<ServerSession>> {
-    ops.sessions(&CancelToken::new()).map_err(|e| {
-        Error::new(ErrorKind::OrphanSuspected)
-            .detail(format!("could not verify after a failed `colab new`: {e}"))
-    })
+    let nc = CancelToken::new();
+    ops.sessions(&nc)
+        .or_else(|_| ops.sessions(&nc))
+        .map_err(|e| {
+            Error::new(ErrorKind::OrphanSuspected)
+                .detail(format!("could not verify after a failed `colab new`: {e}"))
+        })
 }
 
 fn new_unnamed(list: &[ServerSession], before: &BTreeSet<String>) -> BTreeSet<String> {
@@ -805,8 +810,8 @@ mod tests {
         gate: &'a AllocationGate,
         /// Told after each listing.
         listed: Option<mpsc::Sender<()>>,
-        /// The Nth listing (1-based) fails.
-        broken_listing: Option<usize>,
+        /// These listings (1-based) fail.
+        broken_listings: &'a [usize],
         listings: std::cell::Cell<usize>,
     }
 
@@ -817,7 +822,7 @@ mod tests {
                 let _ = listed.send(());
             }
             self.listings.set(self.listings.get() + 1);
-            if self.broken_listing == Some(self.listings.get()) {
+            if self.broken_listings.contains(&self.listings.get()) {
                 return Err(Error::new(ErrorKind::Other).detail("`colab sessions` failed"));
             }
             Ok(list)
@@ -906,7 +911,7 @@ mod tests {
     #[test]
     fn a_failed_start_never_takes_another_starts_runtime_for_its_own() {
         for kind in [ErrorKind::Other, ErrorKind::Cancelled, ErrorKind::Timeout] {
-            let race = a_start_fails_beside_another(kind, false, None);
+            let race = a_start_fails_beside_another(kind, false, &[]);
             assert!(race.failed.is(kind), "{kind:?}: {:?}", race.failed);
             assert!(
                 race.reaped_meanwhile.is_empty(),
@@ -932,8 +937,8 @@ mod tests {
     /// and the unnamed one that turned up is reported instead of taken.
     #[test]
     fn a_failed_listing_before_the_wait_still_stops_the_named_runtime() {
-        // Listing 1 is the check before asking, 2 the look before the wait.
-        let race = a_start_fails_beside_another(ErrorKind::Other, true, Some(2));
+        // Listing 1 is the check before asking, 2 and 3 the look before the wait.
+        let race = a_start_fails_beside_another(ErrorKind::Other, true, &[2, 3]);
         assert!(
             race.failed.is(ErrorKind::OrphanSuspected),
             "{:?}",
@@ -945,6 +950,21 @@ mod tests {
             race.left,
             ["second@ep-other", "?@ep-browser"],
             "the runtime under the failed start's name is stopped"
+        );
+    }
+
+    /// A cancelled start whose listing after the wait fails once still stops the runtime
+    /// recorded under its name and releases the VM its request got.
+    #[test]
+    fn a_listing_that_fails_once_is_asked_again() {
+        // Listing 1 is the check before asking, 2 the look before the wait, 3 the one after.
+        let race = a_start_fails_beside_another(ErrorKind::Cancelled, true, &[3]);
+        assert!(race.failed.is(ErrorKind::Cancelled), "{:?}", race.failed);
+        assert_eq!(race.reaped, ["ep-late"]);
+        assert_eq!(
+            race.left,
+            ["second@ep-other", "?@ep-browser"],
+            "the runtime under the cancelled start's name is stopped"
         );
     }
 
@@ -964,7 +984,7 @@ mod tests {
     fn a_start_fails_beside_another(
         kind: ErrorKind,
         recorded: bool,
-        broken_listing: Option<usize>,
+        broken_listings: &[usize],
     ) -> Race {
         let live = std::sync::Mutex::new(Vec::new());
         let reaped = std::sync::Mutex::new(Vec::new());
@@ -1005,7 +1025,7 @@ mod tests {
                     reaped,
                     gate,
                     listed: Some(listed),
-                    broken_listing,
+                    broken_listings,
                     listings: std::cell::Cell::new(0),
                 };
                 start(&ops, "first")
@@ -1020,7 +1040,7 @@ mod tests {
                     reaped,
                     gate,
                     listed: None,
-                    broken_listing: None,
+                    broken_listings: &[],
                     listings: std::cell::Cell::new(0),
                 };
                 start(&ops, "second")
