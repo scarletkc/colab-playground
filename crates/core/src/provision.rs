@@ -556,22 +556,29 @@ fn run(
             before = endpoints(list);
         }
         listed = false;
-        if let (Some(answer), Some((since, _))) = (refused_by.take(), waiting)
-            && clock.now().duration_since(since).unwrap_or_default() >= spec.max_wait
-        {
-            // The listing took the wait past its end.
-            events(ProvisionEvent::AllocationFailed {
-                attempt,
-                error: answer.clone(),
-            });
-            return Err(answer);
-        }
+        let refused = refused_by.take();
+        let check_wait = || -> Result<()> {
+            if let (Some(answer), Some((since, _))) = (&refused, waiting)
+                && clock.now().duration_since(since).unwrap_or_default() >= spec.max_wait
+            {
+                events(ProvisionEvent::AllocationFailed {
+                    attempt,
+                    error: answer.clone(),
+                });
+                return Err(answer.clone());
+            }
+            Ok(())
+        };
+        // The listing may have taken the wait past its end.
+        check_wait()?;
         events(ProvisionEvent::Allocating {
             attempt,
             max_attempts: max,
         });
         let (asked_at, created) = {
             let _open = ops.gate().open(cancel)?;
+            // So may another start's cleanup, which keeps the gate closed while it runs.
+            check_wait()?;
             (
                 clock.now(),
                 ops.create(name, spec.accelerator, spec.high_mem, cancel),
@@ -1518,6 +1525,66 @@ mod tests {
         );
         assert!(r.unwrap_err().is(ErrorKind::AcceleratorUnavailable));
         assert_eq!(creates(&f), 1);
+        assert!(matches!(
+            events.borrow().as_slice(),
+            [
+                ..,
+                ProvisionEvent::AllocationFailed { attempt: 1, .. },
+                ProvisionEvent::Failed { .. }
+            ]
+        ));
+    }
+
+    #[test]
+    fn no_request_goes_out_once_the_wait_ends_behind_a_cleanup() {
+        // The retry gets past the look before the gate, then waits there while another start
+        // looks for what its request left, until the wait is over.
+        let delay = Defaults::default().retry_delay;
+        let told_within = Duration::from_secs(10);
+        let clock = ManualClock::fixed();
+        let f = Fake {
+            creates: RefCell::new(unavailable(3)),
+            ..Default::default()
+        };
+        let (tell, heard) = mpsc::channel();
+        let (cleaning, cleanup_runs) = mpsc::channel();
+        let events = RefCell::new(Vec::new());
+        let r = std::thread::scope(|scope| {
+            let gate = &f.gate;
+            let other = clock.clone();
+            scope.spawn(move || {
+                // Begins as the first request is refused, so the retry finds it running.
+                heard.recv_timeout(told_within).expect("refused");
+                let cleanup = gate.clean_up();
+                cleaning.send(()).expect("cleaning");
+                // Ends once the retry is on its way to the gate and the wait is over.
+                heard.recv_timeout(told_within).expect("asking again");
+                other.advance(delay * 2);
+                drop(cleanup);
+            });
+            provision(
+                &f,
+                &waiting_spec(delay * 2),
+                SessionLimit::default(),
+                &clock,
+                &CancelToken::new(),
+                &|e| {
+                    match &e {
+                        ProvisionEvent::WaitingForCapacity { .. } => {
+                            tell.send(()).expect("refused");
+                            cleanup_runs.recv_timeout(told_within).expect("cleaning");
+                        }
+                        ProvisionEvent::Allocating { .. } if creates(&f) == 1 => {
+                            tell.send(()).expect("asking again");
+                        }
+                        _ => {}
+                    }
+                    events.borrow_mut().push(e)
+                },
+            )
+        });
+        assert!(r.unwrap_err().is(ErrorKind::AcceleratorUnavailable));
+        assert_eq!(creates(&f), 1, "the retry was not sent");
         assert!(matches!(
             events.borrow().as_slice(),
             [
