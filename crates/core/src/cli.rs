@@ -262,6 +262,29 @@ fn allocation_read_timed_out(stderr: &str) -> bool {
     })
 }
 
+/// Whether Colab answered `colab new` that it has no free machine with the accelerator
+/// (HTTP 503, about 30 s after the request). google-colab-cli 0.8.0 lets that error escape as
+/// a wrapped traceback whose exception line starts `ColabRequestError:` and ends with the
+/// reason; later releases print `[colab] Backend returned HTTP 503 while allocating …`.
+fn allocation_unavailable(stderr: &str) -> bool {
+    if stderr.contains("Backend returned HTTP 503 while allocating") {
+        return true;
+    }
+    // The frames above it quote the code that raises the error, so only a line that starts
+    // with the error's name counts. Its wrap may fall inside the URL or between the reason's
+    // words, so whitespace is dropped before matching.
+    stderr
+        .match_indices("ColabRequestError:")
+        .map(|(at, _)| at)
+        .filter(|&at| at == 0 || stderr[..at].ends_with('\n'))
+        .last()
+        .is_some_and(|at| {
+            let text: String = stderr[at..].split_whitespace().collect();
+            (text.contains("/tun/m/assign?") || text.contains("/tun/m/assign:"))
+                && text.contains(":ServiceUnavailable")
+        })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopOutcome {
     /// "Session terminated."
@@ -290,6 +313,10 @@ pub struct Cli {
 
 const RUN_COLAB: &str = r#"exec "$CPG_COLAB" "$@""#;
 
+/// How many more times `colab new` sends a request Colab answered with HTTP 502, 503 or 504,
+/// or never answered (google-colab-cli's `Client.assign`).
+const ASSIGN_RETRIES_ENV: &str = "COLAB_CLI_ASSIGN_RETRIES";
+
 impl Cli {
     pub fn new(host: Host, colab: impl Into<String>, base_env: Vec<(String, String)>) -> Self {
         Cli {
@@ -303,6 +330,12 @@ impl Cli {
         let mut req = ScriptRequest::new(RUN_COLAB).args(build_argv(state, cmd)?);
         req.env = self.base_env.clone();
         req.env.push(("CPG_COLAB".into(), self.colab.clone()));
+        if matches!(cmd, CliCommand::New { .. }) {
+            // Left to itself the CLI asks three more times over about three minutes and
+            // says nothing until it gives up, so provisioning could not tell "no free
+            // machine" from "no answer" while it waits. Provisioning asks again itself.
+            req.env.push((ASSIGN_RETRIES_ENV.into(), "0".into()));
+        }
         Ok(req)
     }
 
@@ -403,6 +436,10 @@ impl Cli {
                 ));
             } else if e.kind == ErrorKind::Other && allocation_read_timed_out(&out.stderr) {
                 e = e.with_kind(ErrorKind::AllocationTimeout);
+            } else if e.kind == ErrorKind::Other && allocation_unavailable(&out.stderr) {
+                e = e
+                    .with_kind(ErrorKind::AcceleratorUnavailable)
+                    .with("accelerator", accelerator.as_str());
             }
             Err(e)
         }
@@ -768,5 +805,60 @@ Read timed out. (read timeout=120)";
             ErrorKind::Other,
             "only `colab new` turns it into AllocationTimeout"
         );
+    }
+
+    /// How google-colab-cli 0.8.0 ended a `colab new --gpu G4` with one request
+    /// (`COLAB_CLI_ASSIGN_RETRIES=0`) on 2026-12-05: Colab's HTTP 503 escapes as a traceback,
+    /// and the exception line wraps inside the URL.
+    const RICH_UNAVAILABLE: &str = "\
+│ ❱ 238 │   │   │   raise ColabRequestError(                                   │
+│   239 │   │   │   │   f\"Failed to issue request {method} {endpoint}:         │
+│       {response.reason}\",                                                    │
+╰──────────────────────────────────────────────────────────────────────────────╯
+ColabRequestError: Failed to issue request POST
+https://colab.research.google.com/tun/m/assign?nbh=0d1f6a2c_51b7_4c02_9e3a_7f5e2b
+41c9d0........&variant=GPU&accelerator=G4: Service Unavailable
+";
+
+    #[test]
+    fn colab_saying_no_machine_is_free_is_told_apart() {
+        assert!(allocation_unavailable(RICH_UNAVAILABLE));
+        assert!(allocation_unavailable(
+            "[colab] Backend returned HTTP 503 while allocating G4. If this is a newly entitled \
+             or first-time Colab account, open https://colab.research.google.com/ once"
+        ));
+        // Other failures of the same request say nothing about free machines.
+        assert!(!allocation_unavailable(
+            "│   296 │   │   except (ColabRequestError, requests.exceptions.ReadTimeout) as e: │\nColabRequestError: Failed to issue request POST https://colab.research.google.com/tun/m/assign: Bad Gateway"
+        ));
+        assert!(!allocation_unavailable(RICH_READ_TIMEOUT));
+        assert!(!allocation_unavailable(
+            "ColabRequestError: Failed to issue request GET https://colab.research.google.com/tun/m/assignments: Service Unavailable"
+        ));
+        assert_eq!(
+            classify_failure(&out(1, "", RICH_UNAVAILABLE)).kind,
+            ErrorKind::Other,
+            "only `colab new` turns it into AcceleratorUnavailable"
+        );
+    }
+
+    #[test]
+    fn colab_new_sends_one_request() {
+        let cli = Cli::new(Host::Local, "/x/colab", vec![]);
+        let new = CliCommand::New {
+            name: "g4".into(),
+            accelerator: Accelerator::G4,
+            high_mem: false,
+        };
+        let retries = |cmd: &CliCommand| {
+            cli.request(None, cmd)
+                .unwrap()
+                .env
+                .into_iter()
+                .find(|(k, _)| k == ASSIGN_RETRIES_ENV)
+                .map(|(_, v)| v)
+        };
+        assert_eq!(retries(&new).as_deref(), Some("0"));
+        assert_eq!(retries(&CliCommand::Sessions), None);
     }
 }

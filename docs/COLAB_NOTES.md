@@ -30,7 +30,24 @@ when changing either.
   Seen on 2026-11-18 for an A100 on an account its owner reports has no
   subscription, whose `ccu-info` listed A100 as eligible; an L4 had worked
   30 s earlier. The `COLAB_CLI_ASSIGN_RETRIES`, `COLAB_CLI_RETRY_BACKOFF` and
-  `COLAB_CLI_REQUEST_TIMEOUT` environment variables tune that loop.
+  `COLAB_CLI_REQUEST_TIMEOUT` environment variables tune that loop;
+  `COLAB_CLI_ASSIGN_RETRIES=0` makes `colab new` send its request once.
+- When Colab has **no free machine** with the accelerator, `POST /tun/m/assign`
+  answers **HTTP 503** about 30 s after the request, with Google's generic
+  error page and no `Retry-After`. The CLI asks again in the same loop, says so
+  only in its log, and then exits 1 with a traceback ending in
+  `ColabRequestError: … /tun/m/assign?…: Service Unavailable` (0.8.0, wrapped
+  inside the URL); the next release prints `[colab] Backend returned HTTP 503
+  while allocating …` instead (google-colab-cli #308).
+- It is per accelerator and can last. On 2026-12-05 all 27 G4 requests over 40
+  minutes got 503; on 2026-11-16 an A100 got a machine on its fourth request,
+  and an L4 six seconds after an A100 had got four 503s. After every 503 the
+  CLI's re-check by notebook found no assignment. Neither the CLI nor Colab's
+  API exposes a queue, a position or a time. Users report that the web UI waits
+  a few minutes, then offers another accelerator (colabtools #6281, #6299);
+  Colab's VS Code extension moves to another accelerator by itself. An account
+  that has not yet accepted Colab's terms in a browser gets the same 503 for
+  every accelerator (google-colab-cli #308).
 - In 0.8.0 an unknown `--gpu` value is rejected; older releases silently fell
   back to A100. Validate locally either way.
 
@@ -99,6 +116,9 @@ when changing either.
   the keyring slot is empty, which matters while adding an account.
 - Most subcommands run a daily update check; `version`, `help`, `whoami`,
   `url`, `log` and piped `ssh` do not.
+- Every command appends its HTTP requests and answers (status, headers, body,
+  with tokens redacted) to `~/.config/colab-cli/colab.log`. It is the only
+  place that shows the answers a command retried.
 
 ## `colab exec`
 
