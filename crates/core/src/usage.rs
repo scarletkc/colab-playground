@@ -70,6 +70,8 @@ impl Usage {
 /// the H100 from <https://www.gkbrk.com/google-colab>. Both tables have an
 /// A100 of 40 GB on the standard machine shape and one of 80 GB on the
 /// high-RAM shape, and no other pairing: for the other two there is no figure.
+/// The 80 GB one is instead what one burned as its account's only runtime on
+/// 2026-12-05 (asia-southeast1), far above both tables.
 pub fn published_rate(
     accelerator: Accelerator,
     high_mem: bool,
@@ -84,7 +86,7 @@ pub fn published_rate(
         (Accelerator::L4, ..) => 1.54,
         (Accelerator::G4, ..) => 8.90,
         (Accelerator::A100, false, Some(40)) => 5.30,
-        (Accelerator::A100, true, Some(80)) => 6.77,
+        (Accelerator::A100, true, Some(80)) => 13.10,
         (Accelerator::A100, ..) => return None,
         (Accelerator::H100, ..) => 18.05,
         (Accelerator::TpuV5e1, ..) => 2.92,
@@ -642,7 +644,7 @@ mod tests {
         );
         assert_eq!(
             published_rate(Accelerator::A100, true, Some(80)),
-            Some(6.77)
+            Some(13.10)
         );
         assert_eq!(published_rate(Accelerator::A100, false, Some(80)), None);
         assert_eq!(published_rate(Accelerator::A100, true, Some(40)), None);
@@ -685,7 +687,7 @@ mod tests {
         );
         assert_eq!(
             cards(&spec(Accelerator::A100, true, None), &[]),
-            [(Some(40), None), (Some(80), Some(6.77))]
+            [(Some(40), None), (Some(80), Some(13.10))]
         );
         // A measurement counts for its own card and machine shape only.
         let big = measured(false, Some(80), 6.1);
