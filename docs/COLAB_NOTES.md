@@ -137,14 +137,14 @@ when changing either.
 - `colab stop` of an unknown name prints "not found" on **stdout** and exits
   **0**. Confirm a stop by listing again.
 - `IDLE` and `BUSY` in `colab status` are the CLI's own bookkeeping, not the
-  kernel's state. `exec`, `repl`, `run`, `auth`, `drivemount` and `install`
-  set `running` in the session's record while they run and clear it when they
-  end. It is one field: of two that overlap on a session, the first to end
-  clears it, and a killed one leaves it set until a later one clears it. No
-  other command sets it and nothing is read from the runtime, so a runtime
-  shows `IDLE` while a process started detached runs on it and while
-  `colab ssh` is connected, and a `[?]` is not listed at all. Colab does not
-  see it either: it tells nothing about
+  kernel's state: `exec`, `repl`, `run`, `auth`, `drivemount` and `install`
+  set `running` in the session's record while they run code and clear it
+  afterwards. It is one field that each writes without regard to the others,
+  and a killed one does not clear it, so neither `IDLE` nor `BUSY` says for
+  certain whether one of them runs. No other command sets it and nothing is
+  read from the runtime: a process started detached and a connected
+  `colab ssh` do not show in it, and a `[?]` is not listed at all. Colab does
+  not see it either: it tells nothing about
   [when Colab ends a runtime](#when-colab-ends-a-runtime).
 - The CLI keeps exactly **one** OAuth token, in the OS keyring
   (`google-colab-cli` / `oauth_token`; SecretService over D-Bus in WSL) and has
