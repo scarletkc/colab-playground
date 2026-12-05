@@ -70,8 +70,11 @@ impl Usage {
 /// the H100 from <https://www.gkbrk.com/google-colab>. Both tables have an
 /// A100 of 40 GB on the standard machine shape and one of 80 GB on the
 /// high-RAM shape, and no other pairing: for the other two there is no figure.
-/// The 80 GB one is instead what one burned as its account's only runtime on
-/// 2026-12-05 (asia-southeast1), far above both tables.
+/// The A100 and G4 rates rose since (`docs/COLAB_NOTES.md`, Billing), so theirs
+/// are newer readings: the 40 GB A100 as users reported it on Reddit
+/// (2026-12-03), the 80 GB one from one that ran alone on its account
+/// (2026-12-05), and the G4 from
+/// <https://github.com/googlecolab/colabtools/issues/6379>.
 pub fn published_rate(
     accelerator: Accelerator,
     high_mem: bool,
@@ -84,8 +87,8 @@ pub fn published_rate(
         (Accelerator::T4, false, _) => 1.07,
         (Accelerator::T4, true, _) => 1.41,
         (Accelerator::L4, ..) => 1.54,
-        (Accelerator::G4, ..) => 8.90,
-        (Accelerator::A100, false, Some(40)) => 5.30,
+        (Accelerator::G4, ..) => 11.20,
+        (Accelerator::A100, false, Some(40)) => 9.59,
         (Accelerator::A100, true, Some(80)) => 13.10,
         (Accelerator::A100, ..) => return None,
         (Accelerator::H100, ..) => 18.05,
@@ -640,7 +643,7 @@ mod tests {
         // Published: a 40 GB A100 on the standard shape and an 80 GB one on the high-RAM shape.
         assert_eq!(
             published_rate(Accelerator::A100, false, Some(40)),
-            Some(5.30)
+            Some(9.59)
         );
         assert_eq!(
             published_rate(Accelerator::A100, true, Some(80)),
@@ -683,7 +686,7 @@ mod tests {
         let standard = spec(Accelerator::A100, false, None);
         assert_eq!(
             cards(&standard, &[]),
-            [(Some(40), Some(5.30)), (Some(80), None)]
+            [(Some(40), Some(9.59)), (Some(80), None)]
         );
         assert_eq!(
             cards(&spec(Accelerator::A100, true, None), &[]),
@@ -693,7 +696,7 @@ mod tests {
         let big = measured(false, Some(80), 6.1);
         let big_high_ram = measured(true, Some(80), 7.9);
         let rates = expected_rates(&standard, &[big_high_ram, big]);
-        assert_eq!(rates[0].figure, Some(RateFigure::Published(5.30)));
+        assert_eq!(rates[0].figure, Some(RateFigure::Published(9.59)));
         assert_eq!(rates[1].figure, Some(RateFigure::Measured(big.reading)));
 
         // A minimum that only the 80 GB card meets leaves that card, unless the last attempt

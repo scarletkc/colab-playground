@@ -639,12 +639,12 @@ fn a_preview_says_what_would_happen_and_changes_nothing(cx: &mut TestAppContext)
     assert_eq!(
         a100["estimated_rates"],
         serde_json::json!([
-            { "vram_gib": 40, "cu_per_hour": 5.3, "source": "published", "measured_at": null },
+            { "vram_gib": 40, "cu_per_hour": 9.59, "source": "published", "measured_at": null },
             { "vram_gib": 80, "cu_per_hour": null, "source": null, "measured_at": null },
         ]),
         "{a100}"
     );
-    assert_eq!(a100["estimated_rate_cu_per_hour"], 5.3);
+    assert_eq!(a100["estimated_rate_cu_per_hour"], 9.59);
     assert!(!app.read(|state, _| state.is_provisioning()));
     assert!(app.read(|state, _| state.new_session().is_none() && state.overlay().is_none()));
     app.settle();
