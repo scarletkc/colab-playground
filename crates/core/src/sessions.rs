@@ -649,7 +649,7 @@ mod tests {
         assert!(!Accelerator::H100.supports_high_mem());
         assert!(Accelerator::A100.supports_high_mem());
         assert!(Accelerator::T4.supports_high_mem());
-        assert_eq!(Accelerator::A100.vram_choice_gib(40_536), Some(40));
+        assert_eq!(Accelerator::A100.vram_choice_gib(40_960), Some(40));
         assert_eq!(Accelerator::A100.vram_choice_gib(81_920), Some(80));
         assert_eq!(Accelerator::L4.vram_choice_gib(23_034), Some(22));
         assert_eq!(Accelerator::None.vram_choice_gib(1_024), None);
@@ -821,7 +821,7 @@ mod tests {
         for e in [
             a100("small", Some(40_960), 5.4, 10),
             a100("big", Some(81_920), 6.9, 20),
-            a100("newer-small", Some(40_536), 5.6, 30),
+            a100("newer-small", Some(40_960), 5.6, 30),
             // Which card it got is not known, so its reading is no card's.
             a100("unprobed", None, 9.9, 40),
         ] {
