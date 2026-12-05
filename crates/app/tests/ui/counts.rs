@@ -217,6 +217,10 @@ fn switching_never_says_nothing_is_running_when_the_runtimes_are_unknown(cx: &mu
         !app.shown(SWITCH_NOTHING_SELECTOR),
         "not \"Nothing is running\""
     );
+    assert!(
+        !app.shown(SWITCH_COLAB_MAY_END_SELECTOR),
+        "nor \"Colab may end any of them\", with none listed"
+    );
 
     app.click("switch-confirm");
     assert_eq!(

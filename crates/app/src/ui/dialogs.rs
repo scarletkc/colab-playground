@@ -326,6 +326,8 @@ fn impact_list(impact: &SwitchImpact, now: SystemTime, state: &AppState, cx: &Ap
     }
     // Nothing of the app's stays connected to a runtime the switch leaves running (its forwards
     // close), and Colab may end a runtime that nothing is connected to, with the work on it.
+    // Its "any of them" means the runtimes listed above it, so it needs at least one listed;
+    // runtimes that could not be listed have a warning of their own.
     let colab_may_end = (!impact.sessions_left_running.is_empty()
         || impact
             .unmanaged_left_running
