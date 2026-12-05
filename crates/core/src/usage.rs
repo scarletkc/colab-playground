@@ -72,9 +72,10 @@ impl Usage {
 /// high-RAM shape, and no other pairing: for the other two there is no figure.
 /// The A100 and G4 rates rose since (`docs/COLAB_NOTES.md`, Billing), so theirs
 /// are newer readings: the 40 GB A100 as users reported it on Reddit
-/// (2026-12-03), the 80 GB one from one that ran alone on its account
-/// (2026-12-05), and the G4 from
-/// <https://github.com/googlecolab/colabtools/issues/6379>.
+/// (2026-12-03); the 80 GB one as it burned alone on this project's account
+/// (2026-12-05), in line with the 13.1 an A100 burned in
+/// <https://github.com/googlecolab/colabtools/issues/6379>; the G4 from that
+/// issue too.
 pub fn published_rate(
     accelerator: Accelerator,
     high_mem: bool,
