@@ -139,11 +139,12 @@ when changing either.
 - `IDLE` and `BUSY` in `colab status` are the CLI's own bookkeeping, not the
   kernel's state. `exec`, `repl`, `run`, `auth`, `drivemount` and `install`
   set `running` in the session's record while they run and clear it when they
-  end; a killed one leaves it set until the next one ends. No other command
-  sets it and nothing is read from the runtime, so a runtime shows `IDLE`
-  while a process started detached runs on it and while `colab ssh` is
-  connected, and a `[?]` is not listed at all. Colab does not see it either:
-  it tells nothing about
+  end. It is one field: of two that overlap on a session, the first to end
+  clears it, and a killed one leaves it set until a later one clears it. No
+  other command sets it and nothing is read from the runtime, so a runtime
+  shows `IDLE` while a process started detached runs on it and while
+  `colab ssh` is connected, and a `[?]` is not listed at all. Colab does not
+  see it either: it tells nothing about
   [when Colab ends a runtime](#when-colab-ends-a-runtime).
 - The CLI keeps exactly **one** OAuth token, in the OS keyring
   (`google-colab-cli` / `oauth_token`; SecretService over D-Bus in WSL) and has
