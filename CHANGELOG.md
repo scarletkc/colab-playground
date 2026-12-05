@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.8.0](https://github.com/scarletkc/colab-playground/compare/v0.7.0...v0.8.0) (2026-12-05)
+
+
+### Added
+
+* **app:** start another runtime while one is still starting ([#148](https://github.com/scarletkc/colab-playground/issues/148)) ([9f6d109](https://github.com/scarletkc/colab-playground/commit/9f6d109639e1bea4b6d31c6c7655a9849ba7d2b9))
+* **app:** wait for free hardware when Colab has none ([#147](https://github.com/scarletkc/colab-playground/issues/147)) ([206a41a](https://github.com/scarletkc/colab-playground/commit/206a41adfb63e3febe3991190f50d806c0061380))
+
+
+### Fixed
+
+* **app:** name CPU runtimes on the Sessions page ([#144](https://github.com/scarletkc/colab-playground/issues/144)) ([656cc98](https://github.com/scarletkc/colab-playground/commit/656cc985794b29971e8c89b066f77c8365a94755))
+* **app:** say that Colab may end a runtime nothing is connected to ([#153](https://github.com/scarletkc/colab-playground/issues/153)) ([bfedd38](https://github.com/scarletkc/colab-playground/commit/bfedd389d556dcca36daee0bf9350b2be62efa81))
+* **app:** show an A100's burn rate for each card it can get ([#151](https://github.com/scarletkc/colab-playground/issues/151)) ([62d6bda](https://github.com/scarletkc/colab-playground/commit/62d6bda3310622d15733ff118da32844e189229e))
+* **core:** keep "High-RAM machine" from failing a G4 or H100 start ([#150](https://github.com/scarletkc/colab-playground/issues/150)) ([02caaa3](https://github.com/scarletkc/colab-playground/commit/02caaa3cc9891f7fd9fe185dbf0c4434e6fd8dce))
+
 ## [0.7.0](https://github.com/scarletkc/colab-playground/compare/v0.6.0...v0.7.0) (2026-12-01)
 
 
