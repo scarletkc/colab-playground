@@ -144,11 +144,10 @@ impl<'a> HostFs<'a> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn local_fs_round_trips_missing_dirs_lossy_utf8_and_cancel() {
         let dir = tempfile::tempdir().unwrap();

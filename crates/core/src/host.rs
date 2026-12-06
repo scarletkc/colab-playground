@@ -494,6 +494,8 @@ impl Host {
                 Error::new(ErrorKind::Unsupported).detail("WSL is only available on Windows")
             );
         }
+        // Only the unix login-environment step below changes inv.
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut inv = self.invocation(&req, true)?;
         #[cfg(unix)]
         if matches!(self, Host::Local)
