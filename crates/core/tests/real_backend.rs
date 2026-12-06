@@ -453,7 +453,7 @@ fn cli_version_and_missing_toolchain() {
     let f = fixture();
     let tc = f.cfg.toolchain.clone().unwrap();
     let cli = Cli::new(Host::Local, tc.colab, f.cfg.base_env.clone());
-    assert_eq!(cli.version(&nc()).unwrap(), "0.8.0-fake");
+    assert_eq!(cli.version(&nc()).unwrap(), "0.8.1-fake");
 
     let mut cfg = f.cfg.clone();
     cfg.toolchain = Some(Toolchain {
@@ -2663,7 +2663,7 @@ fn probe_uses_configured_colab_path_instead_of_path_binary() {
     let expected = f.cfg.toolchain.clone().unwrap();
     let report = f.b.probe(&nc()).unwrap();
     assert_eq!(report.colab.as_deref(), Some(expected.colab.as_str()));
-    assert_eq!(report.colab_version.as_deref(), Some("0.8.0-fake"));
+    assert_eq!(report.colab_version.as_deref(), Some("0.8.1-fake"));
     assert_eq!(
         report.helper_python.as_deref(),
         Some(expected.helper_python.as_str())
@@ -2700,7 +2700,7 @@ fn probe_uses_configured_colab_path_instead_of_path_binary() {
         r2.colab.as_deref(),
         Some(custom_colab.to_string_lossy().as_ref())
     );
-    assert_eq!(r2.colab_version.as_deref(), Some("0.8.0-fake"));
+    assert_eq!(r2.colab_version.as_deref(), Some("0.8.1-fake"));
     assert_eq!(
         r2.helper_python.as_deref(),
         Some(custom_py.to_string_lossy().as_ref())
