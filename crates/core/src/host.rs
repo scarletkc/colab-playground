@@ -898,6 +898,8 @@ pub fn parse_resolution(colab: &str, stdout: &str) -> Result<Toolchain> {
 
 #[cfg(any(unix, test))]
 const LOGIN_ENV_MARKER: &[u8] = b"\x1eCPG-ENV\0";
+#[cfg(any(unix, test))]
+const LOGIN_ENV_END: &[u8] = b"\x1eCPG-ENV-END\0";
 
 /// Login-profile environment changes cached once per process, so local `bash -c`
 /// commands still see `PATH`, `XDG_DATA_HOME`, proxies, etc. set only in profile
@@ -905,22 +907,70 @@ const LOGIN_ENV_MARKER: &[u8] = b"\x1eCPG-ENV\0";
 #[cfg(unix)]
 fn local_login_env_delta() -> &'static [(String, String)] {
     use std::collections::HashMap;
-    use std::sync::OnceLock;
+    use std::io::Read as _;
+    use std::os::unix::process::CommandExt as _;
+    use std::sync::{OnceLock, mpsc};
 
     static DELTA: OnceLock<Vec<(String, String)>> = OnceLock::new();
     DELTA.get_or_init(|| {
-        let base: HashMap<String, String> = std::env::vars().collect();
-        let Ok(out) = Command::new("bash")
-            .args(["-lc", r#"printf '\036CPG-ENV\0'; env -0"#])
+        let base: HashMap<String, String> = std::env::vars_os()
+            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+            .collect();
+        let Ok(mut child) = Command::new("bash")
+            .args([
+                "-lc",
+                r#"printf '\036CPG-ENV\0'; env -0; printf '\036CPG-ENV-END\0'"#,
+            ])
             .stdin(Stdio::null())
-            .output()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
         else {
             return Vec::new();
         };
-        if !out.status.success() {
+        let Some(mut stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Vec::new();
+        };
+        let (tx, rx) = mpsc::sync_channel(1);
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                match stdout.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&chunk[..n]);
+                        if buf.windows(LOGIN_ENV_END.len()).any(|w| w == LOGIN_ENV_END) {
+                            break;
+                        }
+                    }
+                }
+            }
+            let _ = tx.send(buf);
+        });
+        let captured = rx.recv_timeout(Duration::from_secs(5)).ok();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let exited = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+                _ => break None,
+            }
+        };
+        if exited.is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let Some(buf) = captured else {
+            return Vec::new();
+        };
+        if exited.is_some_and(|s| !s.success()) {
             return Vec::new();
         }
-        parse_login_env_delta(&out.stdout, &base)
+        parse_login_env_delta(&buf, &base)
     })
 }
 
@@ -929,14 +979,21 @@ fn parse_login_env_delta(
     stdout: &[u8],
     base: &std::collections::HashMap<String, String>,
 ) -> Vec<(String, String)> {
-    let Some(pos) = stdout
+    let Some(start) = stdout
         .windows(LOGIN_ENV_MARKER.len())
         .position(|w| w == LOGIN_ENV_MARKER)
     else {
         return Vec::new();
     };
+    let rest = &stdout[start + LOGIN_ENV_MARKER.len()..];
+    let Some(end) = rest
+        .windows(LOGIN_ENV_END.len())
+        .position(|w| w == LOGIN_ENV_END)
+    else {
+        return Vec::new();
+    };
     let mut delta = Vec::new();
-    for entry in stdout[pos + LOGIN_ENV_MARKER.len()..].split(|&b| b == 0) {
+    for entry in rest[..end].split(|&b| b == 0) {
         let Ok(s) = std::str::from_utf8(entry) else {
             continue;
         };
@@ -1609,6 +1666,8 @@ mod tests {
         raw.extend_from_slice(
             b"PATH=/opt/homebrew/bin:/usr/bin\0UNCHANGED=1\0XDG_DATA_HOME=/data\0SHLVL=2\0_=/usr/bin/env\0PWD=/tmp\0",
         );
+        raw.extend_from_slice(LOGIN_ENV_END);
+        raw.extend_from_slice(b"TRAILING=ignored\0");
         assert_eq!(
             parse_login_env_delta(&raw, &base),
             vec![
