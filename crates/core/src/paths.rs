@@ -6,7 +6,7 @@
 //!   installed plugins. Read and written directly by Rust.
 //! * **Host-side** files ([`HostPath`]): the per-account CLI state files and
 //!   scratch files, which the `colab` CLI (inside WSL on Windows) must read.
-//!   They are only touched through [`crate::Host`] scripts.
+//!   They are touched through [`crate::hostfs::HostFs`].
 //!
 //! On Linux and macOS both live on the same disk, but the types still differ
 //! so code written on one platform does the right thing on the other.
@@ -117,7 +117,10 @@ pub fn default_local_data_dir() -> Option<PathBuf> {
 /// Writes `bytes` to `path` atomically (temporary file + rename), creating
 /// parent directories. Files are owner-only on unix.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let dir = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
     std::fs::create_dir_all(dir)?;
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
