@@ -17,14 +17,16 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime};
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
 use crate::cli::find_result;
 use crate::clock::{CancelToken, serde_secs};
 use crate::error::{Error, ErrorKind, Result};
-use crate::host::{Host, ScriptRequest, tail};
+use crate::host::{Host, HostChild, ScriptRequest, Stream, tail};
 use crate::outside::CliSession;
 use crate::usage::{Usage, UsageSnapshot};
 
@@ -255,12 +257,87 @@ pub struct HelperStatus {
     pub legacy_token: bool,
 }
 
+const HELPER_TIMEOUT: Duration = Duration::from_secs(120);
+const HELPER_POLL: Duration = Duration::from_millis(50);
+const MAX_STDERR_BYTES: usize = 4096;
+
+#[derive(Debug)]
+struct HelperWorker {
+    child: HostChild,
+    stderr: String,
+}
+
+impl HelperWorker {
+    fn spawn(
+        host: &Host,
+        python: &str,
+        base_env: &[(String, String)],
+        source: &str,
+    ) -> Result<Self> {
+        let mut req = ScriptRequest::new(RUN_HELPER)
+            .arg("serve")
+            .stdin_pipe()
+            .timeout(HELPER_TIMEOUT);
+        req.env = base_env.to_vec();
+        req.env.push(("CPG_PY".into(), python.to_owned()));
+        let mut child = host.spawn(req)?;
+        let mut init = format!("{}\n", source.len()).into_bytes();
+        init.extend_from_slice(source.as_bytes());
+        child.write_stdin(&init)?;
+        Ok(HelperWorker {
+            child,
+            stderr: String::new(),
+        })
+    }
+
+    fn send_request(&mut self, op: &str, args: &[String], input: &[u8]) -> Result<()> {
+        let mut obj = serde_json::Map::with_capacity(3);
+        obj.insert("op".into(), serde_json::Value::String(op.to_owned()));
+        obj.insert(
+            "args".into(),
+            serde_json::Value::Array(
+                args.iter()
+                    .cloned()
+                    .map(serde_json::Value::String)
+                    .collect(),
+            ),
+        );
+        if !input.is_empty() {
+            use base64::Engine as _;
+            obj.insert(
+                "input_b64".into(),
+                serde_json::Value::String(base64::engine::general_purpose::STANDARD.encode(input)),
+            );
+        }
+        let mut line = serde_json::to_vec(&serde_json::Value::Object(obj))?;
+        line.push(b'\n');
+        self.child.write_stdin(&line)
+    }
+
+    fn append_stderr(&mut self, text: &str) {
+        if !self.stderr.is_empty() {
+            self.stderr.push('\n');
+        }
+        self.stderr.push_str(text);
+        if self.stderr.len() > MAX_STDERR_BYTES {
+            let cut = self.stderr.len() - MAX_STDERR_BYTES;
+            let start = self
+                .stderr
+                .char_indices()
+                .find(|(i, _)| *i >= cut)
+                .map_or(self.stderr.len(), |(i, _)| i);
+            self.stderr.drain(..start);
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Helper {
     host: Host,
     python: String,
     base_env: Vec<(String, String)>,
     source: String,
+    worker: Arc<Mutex<Option<HelperWorker>>>,
 }
 
 /// Starts the helper: a fixed loader reads `<len>\n<source>` from stdin and
@@ -281,6 +358,7 @@ impl Helper {
             python: python.into(),
             base_env,
             source: ACCOUNT_HELPER_PY.to_owned(),
+            worker: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -298,7 +376,7 @@ impl Helper {
             .arg(op)
             .args(args.iter().cloned())
             .stdin_bytes(stdin)
-            .timeout(Duration::from_secs(120));
+            .timeout(HELPER_TIMEOUT);
         req.env = self.base_env.clone();
         req.env.push(("CPG_PY".into(), self.python.clone()));
         req
@@ -323,22 +401,86 @@ impl Helper {
         input: &[u8],
         cancel: &CancelToken,
     ) -> Result<serde_json::Value> {
-        let out = self
-            .host
-            .run_quiet(self.request_with_input(op, args, input), cancel)?;
-        let Some(v) = find_result(&out.stdout) else {
-            let kind = if matches!(out.code, Some(126) | Some(127)) {
-                ErrorKind::NotInstalled
-            } else {
-                ErrorKind::Other
-            };
-            return Err(Error::new(kind)
-                .detail(format!("account helper failed: {}", tail(&out.stderr, 600))));
-        };
-        if v.get("ok").and_then(|o| o.as_bool()) == Some(true) {
-            return Ok(v);
+        if cancel.is_cancelled() {
+            return Err(Error::new(ErrorKind::Cancelled));
         }
-        Err(helper_error(&v))
+        let mut slot = self.worker.lock().unwrap_or_else(|e| e.into_inner());
+        if cancel.is_cancelled() {
+            return Err(Error::new(ErrorKind::Cancelled));
+        }
+        let reused = slot.is_some();
+        if slot.is_none() {
+            *slot = Some(HelperWorker::spawn(
+                &self.host,
+                &self.python,
+                &self.base_env,
+                &self.source,
+            )?);
+        }
+        if let Some(worker) = slot.as_mut() {
+            worker.stderr.clear();
+            if let Err(err) = worker.send_request(op, args, input) {
+                if !reused {
+                    *slot = None;
+                    return Err(err);
+                }
+                // Reused worker's pipe closed before this request; respawn once.
+                *slot = None;
+                let mut fresh =
+                    HelperWorker::spawn(&self.host, &self.python, &self.base_env, &self.source)?;
+                fresh.send_request(op, args, input)?;
+                *slot = Some(fresh);
+            }
+        }
+        let deadline = Instant::now() + HELPER_TIMEOUT;
+        loop {
+            if cancel.is_cancelled() {
+                *slot = None;
+                return Err(Error::new(ErrorKind::Cancelled));
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                *slot = None;
+                return Err(Error::new(ErrorKind::Timeout));
+            }
+            let wait = HELPER_POLL.min(deadline - now);
+            let recv = slot
+                .as_ref()
+                .expect("helper worker present")
+                .child
+                .recv_line(wait);
+            match recv {
+                Ok(line) => match line.stream {
+                    Stream::Stderr => {
+                        if let Some(worker) = slot.as_mut() {
+                            worker.append_stderr(&line.text);
+                        }
+                    }
+                    Stream::Stdout => {
+                        if let Some(v) = find_result(&line.text) {
+                            if v.get("ok").and_then(|o| o.as_bool()) == Some(true) {
+                                return Ok(v);
+                            }
+                            return Err(helper_error(&v));
+                        }
+                    }
+                },
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    let mut dead = slot.take().expect("helper worker present");
+                    let code = dead.child.wait();
+                    let kind = if matches!(code, Some(126) | Some(127)) {
+                        ErrorKind::NotInstalled
+                    } else {
+                        ErrorKind::Other
+                    };
+                    return Err(Error::new(kind).detail(format!(
+                        "account helper failed: {}",
+                        tail(&dead.stderr, 600)
+                    )));
+                }
+            }
+        }
     }
 
     fn ids(ids: &[AccountId]) -> Vec<String> {

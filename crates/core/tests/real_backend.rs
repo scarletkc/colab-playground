@@ -3173,3 +3173,102 @@ fn stopping_code_ends_what_it_started_too() {
             .is(ErrorKind::CodeFailed)
     );
 }
+
+#[test]
+fn persistent_helper_reuses_worker_recovers_after_crash_and_preserves_parallel_order() {
+    let f = fixture();
+    let tc = f.cfg.toolchain.as_ref().unwrap();
+    let helper = Helper::new(
+        f.cfg.host.clone(),
+        tc.helper_python.clone(),
+        f.cfg.base_env.clone(),
+    );
+
+    // Seed three accounts in the fake keyring and server so multi-account ops exercise the
+    // parallel path and a missing fourth account exercises per-account error isolation.
+    let alice = AccountId::new("alice").unwrap();
+    let bob = AccountId::new("bob").unwrap();
+    let missing = AccountId::new("missing").unwrap();
+    {
+        let kr_path = f.state.join("keyring.json");
+        let mut kr: serde_json::Map<String, Value> =
+            serde_json::from_str(&std::fs::read_to_string(&kr_path).unwrap()).unwrap();
+        kr.insert(
+            "colab-playground\u{0}account:alice".into(),
+            json!(token("alice")),
+        );
+        kr.insert(
+            "colab-playground\u{0}account:bob".into(),
+            json!(token("bob")),
+        );
+        std::fs::write(&kr_path, Value::Object(kr).to_string()).unwrap();
+    }
+
+    // Multiple ops on the same Helper reuse the persistent worker (including stdin secrets).
+    let status = helper.status(&[alice.clone(), bob.clone()], &nc()).unwrap();
+    assert_eq!(status.matches.as_ref(), Some(&alice));
+
+    helper
+        .secret_set("hf_token", "hf_secret_value_1234", &nc())
+        .unwrap();
+    assert_eq!(
+        helper.secret_get("hf_token", &nc()).unwrap().as_deref(),
+        Some("hf_secret_value_1234")
+    );
+
+    // Parallel usage_many and assignments preserve input order and per-account errors.
+    let order = vec![bob.clone(), missing.clone(), alice.clone()];
+    let usage = helper.usage_many(&order, &nc()).unwrap();
+    let usage_ids: Vec<&AccountId> = usage.iter().map(|(id, _)| id).collect();
+    assert_eq!(usage_ids, vec![&bob, &missing, &alice]);
+    assert!(usage[0].1.is_ok());
+    assert!(
+        usage[1]
+            .1
+            .as_ref()
+            .unwrap_err()
+            .is(ErrorKind::AccountNotFound)
+    );
+    assert!(usage[2].1.is_ok());
+
+    let listed = helper.assignments(&order, &nc()).unwrap();
+    let listed_ids: Vec<&AccountId> = listed.iter().map(|(id, _)| id).collect();
+    assert_eq!(listed_ids, vec![&bob, &missing, &alice]);
+    assert!(listed[0].1.is_ok());
+    assert!(
+        listed[1]
+            .1
+            .as_ref()
+            .unwrap_err()
+            .is(ErrorKind::AccountNotFound)
+    );
+    assert!(listed[2].1.is_ok());
+
+    // Crashing the worker via `helper_fails` surfaces the error and respawns cleanly next call.
+    f.knob("helper_fails", json!(["status"]));
+    let err = helper
+        .status(std::slice::from_ref(&alice), &nc())
+        .unwrap_err();
+    assert!(err.is(ErrorKind::Other));
+
+    f.knob("helper_fails", json!([]));
+    let recovered = helper.status(&[alice.clone(), bob.clone()], &nc()).unwrap();
+    assert_eq!(recovered.matches.as_ref(), Some(&alice));
+
+    // Cancellation before a call returns Cancelled without breaking subsequent calls.
+    let cancelled = CancelToken::new();
+    cancelled.cancel();
+    assert!(
+        helper
+            .status(std::slice::from_ref(&alice), &cancelled)
+            .unwrap_err()
+            .is(ErrorKind::Cancelled)
+    );
+    assert_eq!(
+        helper
+            .status(std::slice::from_ref(&alice), &nc())
+            .unwrap()
+            .matches,
+        Some(alice)
+    );
+}
