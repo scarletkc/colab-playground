@@ -311,6 +311,8 @@ pub struct Invocation {
     pub args: Vec<String>,
     /// Environment variables set on the spawned process itself.
     pub env: Vec<(String, String)>,
+    /// Inherited environment variables removed on the spawned process before `env` is applied.
+    pub env_remove: Vec<String>,
     /// Whether to pass `CREATE_NO_WINDOW` (Windows).
     pub no_window: bool,
     /// Put the spawned process in its own process group (unix).
@@ -424,6 +426,7 @@ impl Host {
                     program: "bash".to_owned(),
                     args,
                     env: req.env.clone(),
+                    env_remove: Vec::new(),
                     no_window: false,
                     process_group: job,
                 })
@@ -456,6 +459,7 @@ impl Host {
                     program: "wsl.exe".to_owned(),
                     args,
                     env: vec![("WSL_UTF8".to_owned(), "1".to_owned())],
+                    env_remove: Vec::new(),
                     no_window: true,
                     process_group: false,
                 })
@@ -497,9 +501,12 @@ impl Host {
             && !req.env.iter().any(|(k, _)| k == "HOME")
         {
             let delta = local_login_env_delta();
-            if !delta.is_empty() {
-                let mut merged = Vec::with_capacity(delta.len() + inv.env.len());
-                merged.extend_from_slice(delta);
+            if !delta.unset.is_empty() {
+                inv.env_remove = delta.unset.clone();
+            }
+            if !delta.set.is_empty() {
+                let mut merged = Vec::with_capacity(delta.set.len() + inv.env.len());
+                merged.extend_from_slice(&delta.set);
                 merged.extend(inv.env);
                 inv.env = merged;
             }
@@ -555,6 +562,7 @@ impl Host {
             program: program.to_owned(),
             args: args.to_vec(),
             env: env.to_vec(),
+            env_remove: Vec::new(),
             no_window: cfg!(windows),
             process_group: false,
         };
@@ -611,6 +619,7 @@ impl Host {
                 program: "wsl.exe".into(),
                 args: vec!["-l".into(), "-q".into()],
                 env: vec![("WSL_UTF8".into(), "1".into())],
+                env_remove: Vec::new(),
                 no_window: true,
                 process_group: false,
             };
@@ -901,25 +910,34 @@ const LOGIN_ENV_MARKER: &[u8] = b"\x1eCPG-ENV\0";
 #[cfg(any(unix, test))]
 const LOGIN_ENV_END: &[u8] = b"\x1eCPG-ENV-END\0";
 
+#[cfg(any(unix, test))]
+#[derive(Debug, Default, PartialEq, Eq)]
+struct LoginEnvDelta {
+    set: Vec<(String, String)>,
+    unset: Vec<String>,
+}
+
 /// Login-profile environment changes cached once per process, so local `bash -c`
-/// commands still see `PATH`, `XDG_DATA_HOME`, proxies, etc. set only in profile
+/// commands still see `PATH`, `XDG_DATA_HOME`, proxies, and `unset`s from profile
 /// files without re-sourcing the profile on every spawn.
 #[cfg(unix)]
-fn local_login_env_delta() -> &'static [(String, String)] {
+fn local_login_env_delta() -> &'static LoginEnvDelta {
     use std::collections::HashMap;
     use std::io::Read as _;
     use std::os::unix::process::CommandExt as _;
     use std::sync::{OnceLock, mpsc};
 
-    static DELTA: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    static DELTA: OnceLock<LoginEnvDelta> = OnceLock::new();
     DELTA.get_or_init(|| {
         let base: HashMap<String, String> = std::env::vars_os()
             .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
             .collect();
+        // Use bash's `compgen -e` builtin instead of `env -0` so older macOS
+        // `/usr/bin/env` (which lacks `-0`) works without an external binary.
         let Ok(mut child) = Command::new("bash")
             .args([
                 "-lc",
-                r#"printf '\036CPG-ENV\0'; env -0; printf '\036CPG-ENV-END\0'"#,
+                r#"printf '\036CPG-ENV\0'; compgen -e | while IFS= read -r k; do printf '%s=%s\0' "$k" "${!k}"; done; printf '\036CPG-ENV-END\0'"#,
             ])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -927,12 +945,12 @@ fn local_login_env_delta() -> &'static [(String, String)] {
             .process_group(0)
             .spawn()
         else {
-            return Vec::new();
+            return LoginEnvDelta::default();
         };
         let Some(mut stdout) = child.stdout.take() else {
             let _ = child.kill();
             let _ = child.wait();
-            return Vec::new();
+            return LoginEnvDelta::default();
         };
         let (tx, rx) = mpsc::sync_channel(1);
         thread::spawn(move || {
@@ -965,34 +983,45 @@ fn local_login_env_delta() -> &'static [(String, String)] {
             let _ = child.wait();
         }
         let Some(buf) = captured else {
-            return Vec::new();
+            return LoginEnvDelta::default();
         };
         if exited.is_some_and(|s| !s.success()) {
-            return Vec::new();
+            return LoginEnvDelta::default();
         }
         parse_login_env_delta(&buf, &base)
     })
 }
 
 #[cfg(any(unix, test))]
+fn is_shell_internal_env_key(k: &str) -> bool {
+    matches!(
+        k,
+        "SHLVL" | "_" | "PWD" | "OLDPWD" | "BASH_EXECUTION_STRING"
+    )
+}
+
+#[cfg(any(unix, test))]
 fn parse_login_env_delta(
     stdout: &[u8],
     base: &std::collections::HashMap<String, String>,
-) -> Vec<(String, String)> {
+) -> LoginEnvDelta {
+    use std::collections::HashSet;
+
     let Some(start) = stdout
         .windows(LOGIN_ENV_MARKER.len())
         .position(|w| w == LOGIN_ENV_MARKER)
     else {
-        return Vec::new();
+        return LoginEnvDelta::default();
     };
     let rest = &stdout[start + LOGIN_ENV_MARKER.len()..];
     let Some(end) = rest
         .windows(LOGIN_ENV_END.len())
         .position(|w| w == LOGIN_ENV_END)
     else {
-        return Vec::new();
+        return LoginEnvDelta::default();
     };
-    let mut delta = Vec::new();
+    let mut set = Vec::new();
+    let mut seen = HashSet::new();
     for entry in rest[..end].split(|&b| b == 0) {
         let Ok(s) = std::str::from_utf8(entry) else {
             continue;
@@ -1000,17 +1029,21 @@ fn parse_login_env_delta(
         let Some((k, v)) = s.split_once('=') else {
             continue;
         };
-        if matches!(
-            k,
-            "SHLVL" | "_" | "PWD" | "OLDPWD" | "BASH_EXECUTION_STRING"
-        ) {
+        if is_shell_internal_env_key(k) {
             continue;
         }
+        seen.insert(k);
         if base.get(k).map(String::as_str) != Some(v) {
-            delta.push((k.to_owned(), v.to_owned()));
+            set.push((k.to_owned(), v.to_owned()));
         }
     }
-    delta
+    let mut unset: Vec<String> = base
+        .keys()
+        .filter(|k| !is_shell_internal_env_key(k) && !seen.contains(k.as_str()))
+        .cloned()
+        .collect();
+    unset.sort();
+    LoginEnvDelta { set, unset }
 }
 
 fn spawn_invocation(inv: &Invocation, stdin: Stdio) -> std::io::Result<Child> {
@@ -1019,6 +1052,9 @@ fn spawn_invocation(inv: &Invocation, stdin: Stdio) -> std::io::Result<Child> {
         .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for k in &inv.env_remove {
+        cmd.env_remove(k);
+    }
     for (k, v) in &inv.env {
         cmd.env(k, v);
     }
@@ -1662,6 +1698,8 @@ mod tests {
         let mut base = std::collections::HashMap::new();
         base.insert("PATH".to_owned(), "/usr/bin".to_owned());
         base.insert("UNCHANGED".to_owned(), "1".to_owned());
+        base.insert("REMOVED_BY_PROFILE".to_owned(), "old".to_owned());
+        base.insert("SHLVL".to_owned(), "1".to_owned());
         let mut raw = b"profile banner\n".to_vec();
         raw.extend_from_slice(LOGIN_ENV_MARKER);
         raw.extend_from_slice(
@@ -1671,10 +1709,38 @@ mod tests {
         raw.extend_from_slice(b"TRAILING=ignored\0");
         assert_eq!(
             parse_login_env_delta(&raw, &base),
-            vec![
-                ("PATH".to_owned(), "/opt/homebrew/bin:/usr/bin".to_owned()),
-                ("XDG_DATA_HOME".to_owned(), "/data".to_owned()),
-            ]
+            LoginEnvDelta {
+                set: vec![
+                    ("PATH".to_owned(), "/opt/homebrew/bin:/usr/bin".to_owned()),
+                    ("XDG_DATA_HOME".to_owned(), "/data".to_owned()),
+                ],
+                unset: vec!["REMOVED_BY_PROFILE".to_owned()],
+            }
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spawn_invocation_removes_env_before_applying_overrides() {
+        assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+        let inv = Invocation {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "printf 'manifest=[%s] home=[%s]' \"${CARGO_MANIFEST_DIR-unset}\" \"${HOME-unset}\""
+                    .into(),
+            ],
+            env: vec![("HOME".into(), "/override".into())],
+            env_remove: vec!["CARGO_MANIFEST_DIR".into(), "HOME".into()],
+            no_window: false,
+            process_group: false,
+        };
+        let child = spawn_invocation(&inv, Stdio::null()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "manifest=[unset] home=[/override]"
         );
     }
 
@@ -1844,6 +1910,7 @@ mod tests {
             program: "bash".into(),
             args,
             env: vec![],
+            env_remove: vec![],
             no_window: false,
             process_group: false,
         };

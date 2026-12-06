@@ -48,6 +48,21 @@ impl<'a> HostFs<'a> {
             if cancel.is_cancelled() {
                 return Err(Error::cancelled());
             }
+            // Match `[ -f "$1" ]` before opening so directories, FIFOs, and
+            // device files return `None` without blocking or reading devices.
+            match std::fs::metadata(path.as_str()) {
+                Ok(meta) if meta.is_file() => {}
+                Ok(_) => return Ok(None),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    return Ok(None);
+                }
+                Err(e) => return Err(Error::new(ErrorKind::Io).detail(e.to_string())),
+            }
             return match std::fs::read(path.as_str()) {
                 Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
                 Err(e)
@@ -164,6 +179,7 @@ mod tests {
 
         let dir_path = HostPath::new(dir.path().to_string_lossy().as_ref());
         assert_eq!(fs.read(&dir_path, &cancel).unwrap(), None);
+        assert_eq!(fs.read(&HostPath::new("/dev/null"), &cancel).unwrap(), None);
 
         let under_file = file.join("child");
         assert_eq!(fs.read(&under_file, &cancel).unwrap(), None);
