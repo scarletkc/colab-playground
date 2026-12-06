@@ -361,7 +361,7 @@ pub struct CodePoll {
     pub skipped: u64,
     pub running: bool,
     /// Its exit code once it has exited. `None` while it runs, and after it was ended
-    /// without one (by a signal that also ended the shell around it).
+    /// without one (by a signal that also ended the wrapper around it).
     pub exit_code: Option<i32>,
 }
 
