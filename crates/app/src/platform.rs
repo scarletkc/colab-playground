@@ -345,6 +345,17 @@ pub fn cjk_font_candidates(language: Language) -> Vec<&'static str> {
     order.into_iter().flatten().copied().collect()
 }
 
+/// The platform's CJK candidate families that appear in `installed`, each listed once.
+pub fn installed_cjk_fonts(installed: &[String]) -> Vec<String> {
+    let mut found = Vec::new();
+    for family in cjk_font_candidates(Language::EnUs) {
+        if !found.iter().any(|name| name == family) && installed.iter().any(|name| name == family) {
+            found.push(family.to_owned());
+        }
+    }
+    found
+}
+
 /// The fallback list for the root text style: the candidates for `language` that appear in
 /// `installed` (the text system's `all_font_names()`), or `None` when none do, which leaves the
 /// platform's own fallback in charge.
@@ -369,7 +380,7 @@ pub fn font_fallbacks(language: Language, installed: &[String]) -> Option<FontFa
 mod tests {
     use ely_gpui_component::theme::Platform;
 
-    use super::{CJK_FONTS, Chrome, cjk_font_candidates, font_fallbacks};
+    use super::{CJK_FONTS, Chrome, cjk_font_candidates, font_fallbacks, installed_cjk_fonts};
     use crate::i18n::Language;
 
     #[test]
@@ -452,6 +463,17 @@ mod tests {
         let installed = vec!["Inter".to_owned(), (*last).to_owned()];
         let fallbacks = font_fallbacks(Language::ZhTw, &installed).expect("one is installed");
         assert_eq!(fallbacks.fallback_list(), [(*last).to_owned()]);
+    }
+
+    #[test]
+    fn installed_cjk_fonts_filters_and_deduplicates() {
+        assert!(installed_cjk_fonts(&[]).is_empty());
+        let candidates = cjk_font_candidates(Language::EnUs);
+        let Some(first) = candidates.first() else {
+            return;
+        };
+        let installed = vec!["Inter".to_owned(), (*first).to_owned(), (*first).to_owned()];
+        assert_eq!(installed_cjk_fonts(&installed), vec![(*first).to_owned()]);
     }
 }
 
