@@ -746,10 +746,12 @@ printf 'CPG home=%s\n' "$HOME"
 /// Combined probe script when a `colab` toolchain is configured: probes host
 /// tools without touching any `colab` on PATH, optionally resolves
 /// `helper_python` from `$1`, runs `"$1" version`, and checks `import keyring`.
-const PROBE_CONFIGURED_SCRIPT: &str = r#"PATH="$PATH:$HOME/.local/bin"
+const PROBE_CONFIGURED_SCRIPT: &str = r#"orig_path=$PATH
+PATH="$PATH:$HOME/.local/bin"
 for t in bash ssh ssh-keygen git uv python3; do
   p=$(command -v "$t" 2>/dev/null) && printf 'CPG %s=%s\n' "$t" "$p"
 done
+PATH=$orig_path
 [ -f "$HOME/.ssh/id_ed25519.pub" ] || [ -f "$HOME/.ssh/id_ecdsa.pub" ] && printf 'CPG ssh_key=present\n'
 printf 'CPG home=%s\n' "$HOME"
 c=$1
