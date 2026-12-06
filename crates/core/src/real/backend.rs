@@ -286,20 +286,8 @@ impl Backend for RealBackend {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let helper = self.inner.helper()?;
-        let (verified, usage_res) = if self.inner.has_live_sessions(&ids) {
-            std::thread::scope(|s| {
-                let usage = s.spawn(|| helper.usage_many(&ids, cancel));
-                let (verified, _) = self.inner.reconcile_accounts(&ids, cancel);
-                let usage_res = usage.join().unwrap_or_else(|_| {
-                    Err(Error::new(ErrorKind::Other).detail("usage helper thread panicked"))
-                });
-                (verified, usage_res)
-            })
-        } else {
-            (BTreeSet::new(), helper.usage_many(&ids, cancel))
-        };
-        match usage_res {
+        let (verified, _) = self.inner.reconcile_accounts(&ids, cancel);
+        match self.inner.helper()?.usage_many(&ids, cancel) {
             Ok(results) => self.inner.record_usage(results, &verified),
             Err(e) => self.inner.record_usage(
                 ids.iter().map(|i| (i.clone(), Err(e.clone()))).collect(),
@@ -592,14 +580,7 @@ impl Backend for RealBackend {
             return Ok(report);
         }
         let helper = self.inner.helper()?;
-        let ((verified, vanished), usage_res) = std::thread::scope(|s| {
-            let usage = s.spawn(|| helper.usage_many(&ids, cancel));
-            let reconciled = self.inner.reconcile_accounts(&ids, cancel);
-            let usage_res = usage.join().unwrap_or_else(|_| {
-                Err(Error::new(ErrorKind::Other).detail("usage helper thread panicked"))
-            });
-            (reconciled, usage_res)
-        });
+        let (verified, vanished) = self.inner.reconcile_accounts(&ids, cancel);
         report.vanished = vanished;
         let live: Vec<TrackedSession> = self
             .inner
@@ -609,7 +590,7 @@ impl Backend for RealBackend {
             .filter(|e| ids.contains(&e.account))
             .cloned()
             .collect();
-        let fresh: BTreeSet<AccountId> = match usage_res {
+        let fresh: BTreeSet<AccountId> = match helper.usage_many(&ids, cancel) {
             Ok(results) => {
                 let ok = results
                     .iter()

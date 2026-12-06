@@ -312,11 +312,6 @@ impl Inner {
             .collect()
     }
 
-    fn has_live_sessions(&self, ids: &[AccountId]) -> bool {
-        let st = self.st();
-        ids.iter().any(|id| st.ledger.live_of(id).next().is_some())
-    }
-
     fn accounts_view(&self, cancel: &CancelToken, recover: bool) -> Result<AccountsView> {
         let helper = self.helper()?;
         let known = self.known();
