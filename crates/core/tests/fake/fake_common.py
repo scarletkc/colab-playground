@@ -104,7 +104,7 @@ def helper_op(op, args):
     # persistent helper process too.
     install_fake_modules()
     with open(os.path.join(STATE, "helper_calls.jsonl"), "a") as fh:
-        fh.write(json.dumps({"op": op, "args": args}) + "\n")
+        fh.write(json.dumps({"op": op, "args": args, "pid": os.getpid()}) + "\n")
     if op in knob("helper_fails"):
         sys.exit(1)
 

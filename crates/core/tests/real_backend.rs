@@ -184,6 +184,21 @@ impl Fixture {
         std::fs::read_to_string(self.history_path(session)).unwrap_or_default()
     }
 
+    /// `(op, pid)` for every account-helper operation recorded in `helper_calls.jsonl`.
+    fn helper_call_pids(&self) -> Vec<(String, u64)> {
+        std::fs::read_to_string(self.state.join("helper_calls.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .map(|c| {
+                (
+                    c["op"].as_str().unwrap().to_owned(),
+                    c["pid"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    }
+
     /// The arguments of every `cli-sessions` the account helper ran, in order.
     fn cli_lookups(&self) -> Vec<Vec<String>> {
         std::fs::read_to_string(self.state.join("helper_calls.jsonl"))
@@ -3244,6 +3259,15 @@ fn persistent_helper_reuses_worker_recovers_after_crash_and_preserves_parallel_o
     );
     assert!(listed[2].1.is_ok());
 
+    // All five operations above must have reused the same persistent worker process.
+    let pids_before_crash = f.helper_call_pids();
+    assert_eq!(pids_before_crash.len(), 5);
+    let initial_pid = pids_before_crash[0].1;
+    assert!(
+        pids_before_crash.iter().all(|(_, pid)| *pid == initial_pid),
+        "expected persistent helper reuse (one PID), got {pids_before_crash:?}"
+    );
+
     // Crashing the worker via `helper_fails` surfaces the error and respawns cleanly next call.
     f.knob("helper_fails", json!(["status"]));
     let err = helper
@@ -3254,6 +3278,11 @@ fn persistent_helper_reuses_worker_recovers_after_crash_and_preserves_parallel_o
     f.knob("helper_fails", json!([]));
     let recovered = helper.status(&[alice.clone(), bob.clone()], &nc()).unwrap();
     assert_eq!(recovered.matches.as_ref(), Some(&alice));
+    let post_crash_pid = f.helper_call_pids().last().unwrap().1;
+    assert_ne!(
+        post_crash_pid, initial_pid,
+        "expected a fresh worker PID after crash"
+    );
 
     // Keyring failures drop the worker so subsequent retries re-discover backends cleanly.
     f.knob("keyring_locked", json!(true));
@@ -3271,6 +3300,11 @@ fn persistent_helper_reuses_worker_recovers_after_crash_and_preserves_parallel_o
             .matches,
         Some(alice.clone())
     );
+    let post_keyring_pid = f.helper_call_pids().last().unwrap().1;
+    assert_ne!(
+        post_keyring_pid, post_crash_pid,
+        "expected a fresh worker PID after KeyringUnavailable"
+    );
 
     // Cancellation before a call returns Cancelled without breaking subsequent calls.
     let cancelled = CancelToken::new();
@@ -3287,5 +3321,10 @@ fn persistent_helper_reuses_worker_recovers_after_crash_and_preserves_parallel_o
             .unwrap()
             .matches,
         Some(alice)
+    );
+    assert_eq!(
+        f.helper_call_pids().last().unwrap().1,
+        post_keyring_pid,
+        "pre-cancelled call should not discard the live worker"
     );
 }
