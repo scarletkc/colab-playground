@@ -3259,9 +3259,25 @@ fn persistent_helper_reuses_worker_recovers_after_crash_and_preserves_parallel_o
     );
     assert!(listed[2].1.is_ok());
 
-    // All five operations above must have reused the same persistent worker process.
+    // Duplicate account IDs preserve input length/order without racing on one credential.
+    let dup_usage = helper
+        .usage_many(&[alice.clone(), alice.clone()], &nc())
+        .unwrap();
+    assert_eq!(dup_usage.len(), 2);
+    assert_eq!(dup_usage[0].0, alice);
+    assert_eq!(dup_usage[1].0, alice);
+    assert!(dup_usage[0].1.is_ok());
+    assert!(dup_usage[1].1.is_ok());
+    let dup_listed = helper
+        .assignments(&[alice.clone(), alice.clone()], &nc())
+        .unwrap();
+    assert_eq!(dup_listed.len(), 2);
+    assert!(dup_listed[0].1.is_ok());
+    assert!(dup_listed[1].1.is_ok());
+
+    // All seven operations above must have reused the same persistent worker process.
     let pids_before_crash = f.helper_call_pids();
-    assert_eq!(pids_before_crash.len(), 5);
+    assert_eq!(pids_before_crash.len(), 7);
     let initial_pid = pids_before_crash[0].1;
     assert!(
         pids_before_crash.iter().all(|(_, pid)| *pid == initial_pid),

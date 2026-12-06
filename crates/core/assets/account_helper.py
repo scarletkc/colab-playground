@@ -398,11 +398,15 @@ def op_usage(args):
     if not args:
         raise Fail("invalid_input", "usage <id>...", field="account")
     slot_raw = read_slot()
-    if len(args) == 1:
-        return {"accounts": [_usage_item(args[0], slot_raw)]}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(args), 8)) as pool:
-        results = list(pool.map(lambda account_id: _usage_item(account_id, slot_raw), args))
-    return {"accounts": results}
+    unique = list(dict.fromkeys(args))
+    if len(unique) == 1:
+        by_id = {unique[0]: _usage_item(unique[0], slot_raw)}
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(unique), 8)) as pool:
+            by_id = dict(
+                zip(unique, pool.map(lambda account_id: _usage_item(account_id, slot_raw), unique))
+            )
+    return {"accounts": [by_id[account_id] for account_id in args]}
 
 
 def credential_for(account_id, slot_raw):
@@ -502,11 +506,18 @@ def op_assignments(args):
     if not args:
         raise Fail("invalid_input", "assignments <id>...", field="account")
     slot_raw = read_slot()
-    if len(args) == 1:
-        return {"accounts": [_assignments_item(args[0], slot_raw)]}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(args), 8)) as pool:
-        results = list(pool.map(lambda account_id: _assignments_item(account_id, slot_raw), args))
-    return {"accounts": results}
+    unique = list(dict.fromkeys(args))
+    if len(unique) == 1:
+        by_id = {unique[0]: _assignments_item(unique[0], slot_raw)}
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(unique), 8)) as pool:
+            by_id = dict(
+                zip(
+                    unique,
+                    pool.map(lambda account_id: _assignments_item(account_id, slot_raw), unique),
+                )
+            )
+    return {"accounts": [by_id[account_id] for account_id in args]}
 
 
 def op_unassign(args):
