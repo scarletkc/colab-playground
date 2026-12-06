@@ -937,7 +937,7 @@ fn local_login_env_delta() -> &'static LoginEnvDelta {
         let Ok(mut child) = Command::new("bash")
             .args([
                 "-lc",
-                r#"keys=$(compgen -e) || exit 1; printf '\036CPG-ENV\0'; while IFS= read -r k; do [ -n "$k" ] && printf '%s=%s\0' "$k" "${!k}"; done <<< "$keys"; printf '\036CPG-ENV-END\0'"#,
+                r#"__cpg_dump() { local __cpg_keys __cpg_k; __cpg_keys=$(compgen -e) || return 1; printf '\036CPG-ENV\0'; while IFS= read -r __cpg_k; do [ -n "$__cpg_k" ] && printf '%s=%s\0' "$__cpg_k" "${!__cpg_k}"; done <<< "$__cpg_keys"; printf '\036CPG-ENV-END\0'; }; __cpg_dump"#,
             ])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
