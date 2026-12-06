@@ -473,8 +473,8 @@ impl Helper {
         input: &[u8],
         cancel: &CancelToken,
     ) -> Result<serde_json::Value> {
-        let deadline = Instant::now() + HELPER_TIMEOUT;
-        let mut lease = self.worker.acquire(deadline, cancel)?;
+        let acquire_deadline = Instant::now() + HELPER_TIMEOUT;
+        let mut lease = self.worker.acquire(acquire_deadline, cancel)?;
         let reused = lease.worker.is_some();
         if lease.worker.is_none() {
             lease.worker = Some(HelperWorker::spawn(
@@ -501,17 +501,20 @@ impl Helper {
                 lease.worker = Some(fresh);
             }
         }
+        // Once the request is sent, give the operation a full timeout so a call that queued
+        // behind a slow refresh is never killed mid-mutation with milliseconds left.
+        let op_deadline = Instant::now() + HELPER_TIMEOUT;
         loop {
             if cancel.is_cancelled() {
                 lease.worker = None;
                 return Err(Error::new(ErrorKind::Cancelled));
             }
             let now = Instant::now();
-            if now >= deadline {
+            if now >= op_deadline {
                 lease.worker = None;
                 return Err(Error::new(ErrorKind::Timeout));
             }
-            let wait = HELPER_POLL.min(deadline - now);
+            let wait = HELPER_POLL.min(op_deadline - now);
             let recv = lease
                 .worker
                 .as_ref()
