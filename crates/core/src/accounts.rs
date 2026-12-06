@@ -15,9 +15,10 @@
 //! interrupted add can be rolled back on the next start.
 
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::RecvTimeoutError;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -264,6 +265,9 @@ const MAX_STDERR_BYTES: usize = 4096;
 #[derive(Debug)]
 struct HelperWorker {
     child: HostChild,
+    /// Writes to the worker's stdin on a background thread so a full pipe during startup or
+    /// request writes never blocks `call_with_input` past its deadline or cancellation token.
+    stdin_tx: mpsc::Sender<Vec<u8>>,
     stderr: String,
 }
 
@@ -281,11 +285,25 @@ impl HelperWorker {
         req.env = base_env.to_vec();
         req.env.push(("CPG_PY".into(), python.to_owned()));
         let mut child = host.spawn(req)?;
+        let mut pipe = child
+            .take_stdin()
+            .ok_or_else(|| Error::new(ErrorKind::Io).detail("helper stdin is not a pipe"))?;
+        let (stdin_tx, stdin_rx) = mpsc::channel::<Vec<u8>>();
+        std::thread::spawn(move || {
+            for chunk in stdin_rx {
+                if pipe.write_all(&chunk).is_err() || pipe.flush().is_err() {
+                    break;
+                }
+            }
+        });
         let mut init = format!("{}\n", source.len()).into_bytes();
         init.extend_from_slice(source.as_bytes());
-        child.write_stdin(&init)?;
+        stdin_tx
+            .send(init)
+            .map_err(|_| Error::new(ErrorKind::Io).detail("helper stdin writer stopped"))?;
         Ok(HelperWorker {
             child,
+            stdin_tx,
             stderr: String::new(),
         })
     }
@@ -311,7 +329,9 @@ impl HelperWorker {
         }
         let mut line = serde_json::to_vec(&serde_json::Value::Object(obj))?;
         line.push(b'\n');
-        self.child.write_stdin(&line)
+        self.stdin_tx
+            .send(line)
+            .map_err(|_| Error::new(ErrorKind::Io).detail("helper stdin closed"))
     }
 
     fn append_stderr(&mut self, text: &str) {
