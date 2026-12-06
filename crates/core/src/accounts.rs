@@ -478,6 +478,12 @@ impl Helper {
                     }
                     Stream::Stdout => {
                         if let Some(v) = find_result(&line.text) {
+                            // Drop the worker on keyring failures so a hung `kr_get` reader
+                            // thread is terminated and Python's keyring re-discovers backends
+                            // on the next attempt (e.g. after unlocking or "Check again").
+                            if has_keyring_unavailable(&v) {
+                                *slot = None;
+                            }
                             if v.get("ok").and_then(|o| o.as_bool()) == Some(true) {
                                 return Ok(v);
                             }
@@ -770,6 +776,21 @@ impl RemoteAssignment {
                 .and_then(crate::location::region_of_host),
         })
     }
+}
+
+fn has_keyring_unavailable(v: &serde_json::Value) -> bool {
+    let is_kr = |obj: &serde_json::Value| {
+        obj.get("error")
+            .and_then(|e| e.get("kind"))
+            .and_then(|k| k.as_str())
+            == Some("keyring_unavailable")
+    };
+    if is_kr(v) {
+        return true;
+    }
+    v.get("accounts")
+        .and_then(|a| a.as_array())
+        .is_some_and(|items| items.iter().any(is_kr))
 }
 
 fn helper_error(reply: &serde_json::Value) -> Error {

@@ -3255,6 +3255,23 @@ fn persistent_helper_reuses_worker_recovers_after_crash_and_preserves_parallel_o
     let recovered = helper.status(&[alice.clone(), bob.clone()], &nc()).unwrap();
     assert_eq!(recovered.matches.as_ref(), Some(&alice));
 
+    // Keyring failures drop the worker so subsequent retries re-discover backends cleanly.
+    f.knob("keyring_locked", json!(true));
+    assert!(
+        helper
+            .status(std::slice::from_ref(&alice), &nc())
+            .unwrap_err()
+            .is(ErrorKind::KeyringUnavailable)
+    );
+    f.knob("keyring_locked", json!(false));
+    assert_eq!(
+        helper
+            .status(std::slice::from_ref(&alice), &nc())
+            .unwrap()
+            .matches,
+        Some(alice.clone())
+    );
+
     // Cancellation before a call returns Cancelled without breaking subsequent calls.
     let cancelled = CancelToken::new();
     cancelled.cancel();
