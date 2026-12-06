@@ -937,7 +937,7 @@ fn local_login_env_delta() -> &'static LoginEnvDelta {
         let Ok(mut child) = Command::new("bash")
             .args([
                 "-lc",
-                r#"printf '\036CPG-ENV\0'; compgen -e | while IFS= read -r k; do printf '%s=%s\0' "$k" "${!k}"; done; printf '\036CPG-ENV-END\0'"#,
+                r#"keys=$(compgen -e) || exit 1; printf '\036CPG-ENV\0'; while IFS= read -r k; do [ -n "$k" ] && printf '%s=%s\0' "$k" "${!k}"; done <<< "$keys"; printf '\036CPG-ENV-END\0'"#,
             ])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1036,6 +1036,9 @@ fn parse_login_env_delta(
         if base.get(k).map(String::as_str) != Some(v) {
             set.push((k.to_owned(), v.to_owned()));
         }
+    }
+    if seen.is_empty() {
+        return LoginEnvDelta::default();
     }
     let mut unset: Vec<String> = base
         .keys()
@@ -1716,6 +1719,13 @@ mod tests {
                 ],
                 unset: vec!["REMOVED_BY_PROFILE".to_owned()],
             }
+        );
+
+        let mut empty = LOGIN_ENV_MARKER.to_vec();
+        empty.extend_from_slice(LOGIN_ENV_END);
+        assert_eq!(
+            parse_login_env_delta(&empty, &base),
+            LoginEnvDelta::default()
         );
     }
 
