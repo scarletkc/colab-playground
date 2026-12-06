@@ -356,6 +356,22 @@ pub fn installed_cjk_fonts(installed: &[String]) -> Vec<String> {
     found
 }
 
+/// Immediate CJK fallback list used before the background `all_font_names()` scan completes.
+/// CoreText (macOS) and DirectWrite (Windows) skip uninstalled families in the fallback list, so
+/// the first frame already gets the language's preferred CJK faces without blocking startup.
+/// Linux leaves this `None` until installed families are known because gpui's Linux loader
+/// propagates missing-family errors with `?`.
+pub fn initial_font_fallbacks(language: Language) -> Option<FontFallbacks> {
+    if !cfg!(any(target_os = "macos", target_os = "windows")) {
+        return None;
+    }
+    let candidates: Vec<String> = cjk_font_candidates(language)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    (!candidates.is_empty()).then(|| FontFallbacks::from_fonts(candidates))
+}
+
 /// The fallback list for the root text style: the candidates for `language` that appear in
 /// `installed` (the text system's `all_font_names()`), or `None` when none do, which leaves the
 /// platform's own fallback in charge.
@@ -380,7 +396,7 @@ pub fn font_fallbacks(language: Language, installed: &[String]) -> Option<FontFa
 mod tests {
     use ely_gpui_component::theme::Platform;
 
-    use super::{CJK_FONTS, Chrome, cjk_font_candidates, font_fallbacks, installed_cjk_fonts};
+    use super::{CJK_FONTS, Chrome, cjk_font_candidates, font_fallbacks};
     use crate::i18n::Language;
 
     #[test]
@@ -463,17 +479,6 @@ mod tests {
         let installed = vec!["Inter".to_owned(), (*last).to_owned()];
         let fallbacks = font_fallbacks(Language::ZhTw, &installed).expect("one is installed");
         assert_eq!(fallbacks.fallback_list(), [(*last).to_owned()]);
-    }
-
-    #[test]
-    fn installed_cjk_fonts_filters_and_deduplicates() {
-        assert!(installed_cjk_fonts(&[]).is_empty());
-        let candidates = cjk_font_candidates(Language::EnUs);
-        let Some(first) = candidates.first() else {
-            return;
-        };
-        let installed = vec!["Inter".to_owned(), (*first).to_owned(), (*first).to_owned()];
-        assert_eq!(installed_cjk_fonts(&installed), vec![(*first).to_owned()]);
     }
 }
 

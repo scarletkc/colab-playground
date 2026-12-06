@@ -295,7 +295,7 @@ impl AppState {
                 os_locale: options.os_locale,
                 language,
                 system_mode,
-                font_fallbacks: None,
+                font_fallbacks: platform::initial_font_fallbacks(language),
                 cjk_fonts: None,
                 _font_lookup: None,
                 toaster: cx.new(|_| Toaster::default()),
@@ -595,9 +595,10 @@ impl AppState {
     fn apply_language(&mut self, cx: &mut Context<Self>) {
         let language = i18n::resolve(self.settings.language, self.os_locale.as_deref());
         self.language = language;
-        if let Some(cjk_fonts) = &self.cjk_fonts {
-            self.font_fallbacks = platform::font_fallbacks(language, cjk_fonts);
-        }
+        self.font_fallbacks = match &self.cjk_fonts {
+            Some(cjk_fonts) => platform::font_fallbacks(language, cjk_fonts),
+            None => platform::initial_font_fallbacks(language),
+        };
         if i18n::current(cx) != language {
             i18n::set_language(language, cx);
         }
