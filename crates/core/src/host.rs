@@ -490,7 +490,20 @@ impl Host {
                 Error::new(ErrorKind::Unsupported).detail("WSL is only available on Windows")
             );
         }
-        let inv = self.invocation(&req, true)?;
+        let mut inv = self.invocation(&req, true)?;
+        #[cfg(unix)]
+        if matches!(self, Host::Local)
+            && !req.login_shell
+            && !req.env.iter().any(|(k, _)| k == "HOME")
+        {
+            let delta = local_login_env_delta();
+            if !delta.is_empty() {
+                let mut merged = Vec::with_capacity(delta.len() + inv.env.len());
+                merged.extend_from_slice(delta);
+                merged.extend(inv.env);
+                inv.env = merged;
+            }
+        }
         let (stdin_cfg, initial) = match req.stdin {
             StdinMode::Null => (Stdio::null(), None),
             StdinMode::Bytes(b) => (Stdio::piped(), Some(b)),
@@ -825,6 +838,7 @@ impl Toolchain {
         }
         let mut req = ScriptRequest::new(with_shebang_python(RESOLVE_SCRIPT))
             .arg(&self.colab)
+            .login_shell()
             .timeout(Duration::from_secs(60));
         req.env = env.to_vec();
         let out = host.run_quiet(req, cancel)?;
@@ -880,6 +894,66 @@ pub fn parse_resolution(colab: &str, stdout: &str) -> Result<Toolchain> {
         (_, Some(r)) => Err(colab_path_error(colab, &r, interpreter.as_deref())),
         _ => Err(Error::new(ErrorKind::Parse).detail(tail(stdout, 300))),
     }
+}
+
+#[cfg(any(unix, test))]
+const LOGIN_ENV_MARKER: &[u8] = b"\x1eCPG-ENV\0";
+
+/// Login-profile environment changes cached once per process, so local `bash -c`
+/// commands still see `PATH`, `XDG_DATA_HOME`, proxies, etc. set only in profile
+/// files without re-sourcing the profile on every spawn.
+#[cfg(unix)]
+fn local_login_env_delta() -> &'static [(String, String)] {
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+
+    static DELTA: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    DELTA.get_or_init(|| {
+        let base: HashMap<String, String> = std::env::vars().collect();
+        let Ok(out) = Command::new("bash")
+            .args(["-lc", r#"printf '\036CPG-ENV\0'; env -0"#])
+            .stdin(Stdio::null())
+            .output()
+        else {
+            return Vec::new();
+        };
+        if !out.status.success() {
+            return Vec::new();
+        }
+        parse_login_env_delta(&out.stdout, &base)
+    })
+}
+
+#[cfg(any(unix, test))]
+fn parse_login_env_delta(
+    stdout: &[u8],
+    base: &std::collections::HashMap<String, String>,
+) -> Vec<(String, String)> {
+    let Some(pos) = stdout
+        .windows(LOGIN_ENV_MARKER.len())
+        .position(|w| w == LOGIN_ENV_MARKER)
+    else {
+        return Vec::new();
+    };
+    let mut delta = Vec::new();
+    for entry in stdout[pos + LOGIN_ENV_MARKER.len()..].split(|&b| b == 0) {
+        let Ok(s) = std::str::from_utf8(entry) else {
+            continue;
+        };
+        let Some((k, v)) = s.split_once('=') else {
+            continue;
+        };
+        if matches!(
+            k,
+            "SHLVL" | "_" | "PWD" | "OLDPWD" | "BASH_EXECUTION_STRING"
+        ) {
+            continue;
+        }
+        if base.get(k).map(String::as_str) != Some(v) {
+            delta.push((k.to_owned(), v.to_owned()));
+        }
+    }
+    delta
 }
 
 fn spawn_invocation(inv: &Invocation, stdin: Stdio) -> std::io::Result<Child> {
@@ -1523,6 +1597,25 @@ mod tests {
         assert!(out.stdout.contains("env=[v=1 ñ\n]"), "{}", out.stdout);
         assert!(out.stdout.contains("from stdin ✓"));
         assert!(out.stderr.is_empty(), "{}", out.stderr);
+    }
+
+    #[test]
+    fn login_env_delta_skips_noise_and_shell_internals() {
+        let mut base = std::collections::HashMap::new();
+        base.insert("PATH".to_owned(), "/usr/bin".to_owned());
+        base.insert("UNCHANGED".to_owned(), "1".to_owned());
+        let mut raw = b"profile banner\n".to_vec();
+        raw.extend_from_slice(LOGIN_ENV_MARKER);
+        raw.extend_from_slice(
+            b"PATH=/opt/homebrew/bin:/usr/bin\0UNCHANGED=1\0XDG_DATA_HOME=/data\0SHLVL=2\0_=/usr/bin/env\0PWD=/tmp\0",
+        );
+        assert_eq!(
+            parse_login_env_delta(&raw, &base),
+            vec![
+                ("PATH".to_owned(), "/opt/homebrew/bin:/usr/bin".to_owned()),
+                ("XDG_DATA_HOME".to_owned(), "/data".to_owned()),
+            ]
+        );
     }
 
     #[cfg(windows)]
