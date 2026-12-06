@@ -137,8 +137,11 @@ mod tests {
     #[test]
     fn local_fs_round_trips_missing_dirs_lossy_utf8_and_cancel() {
         let dir = tempfile::tempdir().unwrap();
+        // A failing login profile ensures this test fails if HostFs spawns `bash -lc`.
+        std::fs::write(dir.path().join(".bash_profile"), "exit 99\n").unwrap();
+        let env = vec![("HOME".to_owned(), dir.path().to_string_lossy().into_owned())];
         let host = Host::Local;
-        let fs = HostFs::new(&host, &[]);
+        let fs = HostFs::new(&host, &env);
         let cancel = CancelToken::new();
 
         let file = HostPath::new(

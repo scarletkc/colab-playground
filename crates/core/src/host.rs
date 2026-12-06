@@ -1633,7 +1633,7 @@ mod tests {
     #[test]
     fn local_direct_round_trips_args_env_stdin_and_exit_code() {
         let req = ScriptRequest::new(
-            "printf 'a1=[%s] a2=[%s] n=%s\\n' \"$1\" \"$2\" \"$#\"; printf 'env=[%s]\\n' \"$CPG_T\"; cat; exit 7",
+            "shopt -q login_shell && echo login=1 || echo login=0; printf 'a1=[%s] a2=[%s] n=%s\\n' \"$1\" \"$2\" \"$#\"; printf 'env=[%s]\\n' \"$CPG_T\"; cat; exit 7",
         )
         .arg("héllo 'q' \"d\" $(x) `y`")
         .arg("line1\nline2\n")
@@ -1641,6 +1641,7 @@ mod tests {
         .stdin_bytes("from stdin ✓\n");
         let out = Host::Local.run_quiet(req, &CancelToken::new()).unwrap();
         assert_eq!(out.code, Some(7));
+        assert!(out.stdout.contains("login=0"), "{}", out.stdout);
         assert!(
             out.stdout.contains("a1=[héllo 'q' \"d\" $(x) `y`]"),
             "{}",
