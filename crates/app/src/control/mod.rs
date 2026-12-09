@@ -175,7 +175,7 @@ pub type ExtendArgs = RuntimeArgs;
 
 /// Gives a runtime whose auto-stop is off one, as the card's "Set auto-stop in …" does: the
 /// runtime limit from now. The caller chooses no time, and a runtime that has an auto-stop is
-/// extended instead, so nothing here moves an auto-stop later than `extend` would.
+/// refused with [`Code::HasAutoStop`], so nothing here moves an auto-stop: only `extend` does.
 pub type SetAutoStopArgs = RuntimeArgs;
 
 /// Forwards a port of a runtime on the active account to this computer.
