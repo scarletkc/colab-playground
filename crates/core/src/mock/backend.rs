@@ -10,7 +10,6 @@ use crate::backend::*;
 use crate::clock::CancelToken;
 use crate::defaults::Defaults;
 use crate::error::{Error, ErrorKind, Result};
-use crate::guard::{Decision, SpendMeter, evaluate};
 use crate::hf::HfModel;
 use crate::host::{Host, Line, ProbeReport, Stream};
 use crate::plugins::{
@@ -19,7 +18,7 @@ use crate::plugins::{
 };
 use crate::provision::{self, ProvisionEvent, ProvisionOutcome, ProvisionSpec};
 use crate::quant::GgufListing;
-use crate::sessions::{HardwareRate, RunRecord, StopReason, TrackedSession};
+use crate::sessions::{HardwareRate, RunRecord, TrackedSession};
 use crate::tunnel::{TunnelEvent, TunnelId, TunnelInfo, TunnelSpec, TunnelState};
 use crate::updater::{Installed, SelfUpdate, Unsupported, UpdateProgress};
 use crate::usage::poll_due;
@@ -63,7 +62,14 @@ impl Backend for MockBackend {
             git: Some("/usr/bin/git".into()),
             uv: Some("/home/demo/.local/bin/uv".into()),
             python3: Some("/usr/bin/python3".into()),
-            colab_version: colab.as_ref().map(|_| "0.8.0".to_owned()),
+            colab_version: colab.as_ref().map(|_| {
+                if w.failures.cli_outdated {
+                    "0.8.0"
+                } else {
+                    "0.8.1"
+                }
+                .to_owned()
+            }),
             helper_python: colab
                 .as_ref()
                 .map(|_| "/home/demo/.local/share/uv/tools/google-colab-cli/bin/python".to_owned()),
@@ -85,10 +91,12 @@ impl Backend for MockBackend {
             format!(
                 "$ {}",
                 match method {
-                    InstallMethod::Uv => "uv tool install google-colab-cli",
+                    InstallMethod::Uv => "uv tool install --upgrade google-colab-cli",
                     InstallMethod::InstallUvThenCli =>
                         "curl -LsSf https://astral.sh/uv/install.sh | sh",
-                    InstallMethod::PipUser => "python3 -m pip install --user google-colab-cli",
+                    InstallMethod::PipUser => {
+                        "python3 -m pip install --user --upgrade google-colab-cli"
+                    }
                 }
             ),
             "Resolved 42 packages in 1.2s".into(),
@@ -123,6 +131,7 @@ impl Backend for MockBackend {
         let mut w = self.w();
         w.cli_installed = true;
         w.failures.cli_missing = false;
+        w.failures.cli_outdated = false;
         Ok(())
     }
 
@@ -205,16 +214,7 @@ impl Backend for MockBackend {
     fn remove_account(&self, id: &AccountId, _: &CancelToken) -> Result<()> {
         self.ready()?;
         let mut w = self.w();
-        if w.active.as_ref() == Some(id) {
-            return Err(Error::invalid(
-                "account",
-                "switch to another account before removing this one",
-            ));
-        }
-        if !w.live_names(id).is_empty() {
-            return Err(Error::invalid("account", "stop its sessions first")
-                .next(crate::error::NextStep::StopASession));
-        }
+        check_removable_account(w.active.as_ref(), id, !w.live_names(id).is_empty())?;
         w.accounts.retain(|a| &a.id != id);
         w.usage.remove(id);
         Ok(())
@@ -369,22 +369,9 @@ impl Backend for MockBackend {
         let endpoint = w
             .runtime(&account, &outcome.name)
             .map(|r| r.endpoint.clone());
-        w.ledger.upsert(TrackedSession {
-            name: outcome.name.clone(),
-            account,
-            endpoint,
-            accelerator: spec.accelerator,
-            high_mem: spec.high_mem,
-            gpu: outcome.hardware.gpu.clone(),
-            vram_mib: outcome.hardware.vram_mib,
-            policy: spec.guard.clone(),
-            spend: SpendMeter::new(outcome.started_at),
-            watchdog: outcome.watchdog.clone(),
-            stopped: None,
-            measured_rate: None,
-            drive_connected_at: None,
-            run: None,
-        })?;
+        w.ledger.upsert(TrackedSession::from_provision(
+            account, endpoint, &spec, &outcome,
+        ))?;
         Ok(outcome)
     }
 
@@ -437,10 +424,7 @@ impl Backend for MockBackend {
 
     fn cancel_auto_stop(&self, target: &RuntimeRef, cancel: &CancelToken) -> Result<()> {
         self.require_active(&target.account)?;
-        let name = target
-            .name
-            .clone()
-            .ok_or_else(|| Error::invalid("name", "the session has no local name"))?;
+        let name = target_name(target)?;
         self.step(cancel)?;
         let mut w = self.w();
         // The cancelled watchdog exits without releasing the runtime.
@@ -486,48 +470,29 @@ impl Backend for MockBackend {
             {
                 continue;
             }
-            let (decision, target) = {
-                let mut w = self.w();
-                let fresh = !w.failures.usage_fetch_fails;
-                let u = w.usage.get(&e.account).cloned().unwrap_or_default();
-                let rate = if fresh {
-                    u.attribution.rate_of(&e.name)
-                } else {
-                    None
-                };
-                let mut meter = e.spend.clone();
-                meter.record(now, rate);
-                let _ = w
-                    .ledger
-                    .update(&e.account, &e.name, |x| x.spend = meter.clone());
-                let target = RuntimeRef {
-                    account: e.account.clone(),
-                    endpoint: e.endpoint.clone().unwrap_or_default(),
-                    name: Some(e.name.clone()),
-                };
+            let (snapshot, rate) = {
+                let w = self.w();
+                let u = w.usage.get(&e.account);
                 (
-                    evaluate(&e.policy, now, u.snapshot.as_ref(), &meter),
-                    target,
+                    u.and_then(|u| u.snapshot),
+                    (!w.failures.usage_fetch_fails)
+                        .then(|| u.and_then(|u| u.attribution.rate_of(&e.name)))
+                        .flatten(),
                 )
             };
-            let (mut stopped, mut error) = (false, None);
-            if let Decision::Stop(concern) = &decision {
-                match self.stop_inner(
-                    &target,
-                    StopReason::Guard {
-                        concern: concern.clone(),
-                    },
-                ) {
-                    Ok(()) => stopped = true,
-                    Err(err) => error = Some(err),
-                }
-            }
-            report.decisions.push(GuardDecision {
-                session: target,
-                decision,
-                stopped,
-                error,
-            });
+            report.decisions.push(evaluate_guard_session(
+                &e,
+                now,
+                snapshot.as_ref(),
+                rate,
+                |meter| {
+                    let _ = self
+                        .w()
+                        .ledger
+                        .update(&e.account, &e.name, |x| x.spend = meter);
+                },
+                |target, reason| self.stop_inner(target, reason),
+            ));
         }
         report.usage = self.w().usage_views();
         Ok(report)
@@ -599,14 +564,8 @@ impl Backend for MockBackend {
 
     fn plugin_run_template(&self, plugin: &str) -> Result<PluginRunSpec> {
         let w = self.w();
-        let info = w
-            .plugins
-            .list()
-            .into_iter()
-            .find(|p| p.manifest.id == plugin)
-            .ok_or_else(|| Error::new(ErrorKind::PluginNotFound).with("plugin", plugin))?;
-        let taken = w.taken_names();
-        Ok(run_template(&info, &w.defaults, &taken))
+        w.plugins
+            .run_template(plugin, &w.defaults, &w.taken_names())
     }
 
     fn inspect_plugin_folder(&self, path: &Path) -> Result<PluginPreview> {
@@ -656,15 +615,12 @@ impl Backend for MockBackend {
         cancel: &CancelToken,
     ) -> Result<CodeRun> {
         self.require_active(&target.account)?;
-        let session = target
-            .name
-            .clone()
-            .ok_or_else(|| Error::invalid("name", "the session has no local name"))?;
+        let session = target_name(target)?;
         if self.w().runtime(&target.account, &session).is_none() {
             return Err(Error::new(ErrorKind::SessionGone).with("session", &session));
         }
         self.step(cancel)?;
-        let id = format!("code-{}", &crate::accounts::nonce()[..8]);
+        let id = make_run_id("code");
         let language = match language {
             CodeLanguage::Python => "Python",
             CodeLanguage::Bash => "Bash",
@@ -758,40 +714,17 @@ impl Backend for MockBackend {
         cancel: &CancelToken,
     ) -> Result<PluginRunOutcome> {
         let account = self.active()?;
-        let (plugin, enabled) = {
-            let w = self.w();
-            let p = w.plugins.get(&spec.plugin).cloned().ok_or_else(|| {
-                Error::new(ErrorKind::PluginNotFound).with("plugin", &spec.plugin)
-            })?;
-            (p, w.plugins.enabled(&spec.plugin))
-        };
-        if !enabled {
-            return Err(
-                Error::invalid("plugin", "the plugin is disabled").with("plugin", &spec.plugin)
-            );
-        }
+        let plugin = self.w().plugins.enabled_plugin(&spec.plugin)?;
         let resolved = resolve_inputs(&plugin.manifest, &spec.inputs)?;
         let endpoints = resolve_endpoints(&plugin.manifest, &resolved.values)?;
         let (session, provisioned) = match &spec.target {
             RunTarget::Existing { name } => {
-                if !self.w().runtime(&account, name).is_some() {
+                if self.w().runtime(&account, name).is_none() {
                     return Err(Error::new(ErrorKind::SessionGone).with("session", name));
                 }
                 (name.clone(), false)
             }
-            RunTarget::Provision(p) => {
-                // Forwarded as they happen, like the real backend, so the progress shows.
-                let (tx, rx) = std::sync::mpsc::channel();
-                let ev = events.clone();
-                let fwd = std::thread::spawn(move || {
-                    for e in rx {
-                        let _ = ev.send(PluginRunEvent::Provision(e));
-                    }
-                });
-                let r = self.provision(p.clone(), tx, cancel);
-                let _ = fwd.join();
-                (r?.name, true)
-            }
+            RunTarget::Provision(p) => (provision_for_run(self, p.clone(), &events, cancel)?, true),
         };
         if spec.drive && plugin.manifest.needs.contains(&Capability::Drive) {
             match self.connect_drive(&account, &session, &events, cancel) {
@@ -810,7 +743,7 @@ impl Backend for MockBackend {
         }
         let record = RunRecord {
             plugin: plugin.manifest.id.clone(),
-            run_id: format!("{}-{}", plugin.manifest.id, &crate::accounts::nonce()[..8]),
+            run_id: make_run_id(&plugin.manifest.id),
             started_at: self.now_(),
             endpoints,
             provisioned,
@@ -847,10 +780,7 @@ impl Backend for MockBackend {
         if target.account != account {
             return Err(Error::new(ErrorKind::AccountNotActive).with("account", &target.account));
         }
-        let session = target
-            .name
-            .clone()
-            .ok_or_else(|| Error::invalid("name", "the session has no local name"))?;
+        let session = target_name(target)?;
         let (record, plugin) = {
             let w = self.w();
             if w.runtime(&account, &session).is_none() {
