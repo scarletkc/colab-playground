@@ -1327,6 +1327,10 @@ pub(super) const MESSAGES: Messages = &[
         CLI_UPGRADE_BODY,
         "ポートフォワーディングには google-colab-cli {min} 以降が必要です（それ以前のバージョンでは HTTP 403 で失敗します）。",
     ),
+    (
+        CLI_UPGRADE_MANUAL,
+        "アプリのインストーラーではこのコピーを置き換えられません。インストールに使ったツールでアップグレードしてから、「再確認」を選んでください。",
+    ),
     (UPDATE_DISMISS, "今後表示しない"),
     (UPDATE_BADGE, "新バージョン"),
     (SETTINGS_LICENSE_TITLE, "ライセンス"),

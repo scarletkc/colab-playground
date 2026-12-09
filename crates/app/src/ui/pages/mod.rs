@@ -24,7 +24,7 @@ use crate::{
     i18n::{keys, tr, tr_args},
     route::Route,
     state::{AppState, InstallPhase, Op},
-    ui::{Inputs, overlays::unsupported_reason, tagged},
+    ui::{Inputs, error_view, overlays::unsupported_reason, tagged},
 };
 
 pub fn render(
@@ -67,6 +67,8 @@ pub const CLI_UPGRADE_START_SELECTOR: &str = "cli-upgrade-start";
 pub const CLI_UPGRADE_SETTINGS_SELECTOR: &str = "cli-upgrade-settings";
 pub const CLI_UPGRADE_CHECK_SELECTOR: &str = "cli-upgrade-check";
 pub const CLI_UPGRADE_CANCEL_SELECTOR: &str = "cli-upgrade-cancel";
+/// Id of a failed upgrade's error alert, tagged `error-cli-upgrade`.
+pub const CLI_UPGRADE_ERROR_ID: &str = "cli-upgrade";
 
 pub const UPDATE_NOTICE_SELECTOR: &str = "update-notice";
 /// "Download and restart" on the banner.
@@ -99,18 +101,27 @@ fn banner_button(
 }
 
 /// Shown above every page when the installed `colab` CLI is below [`MIN_CLI_VERSION`], where
-/// `/colab/ssh` port forwarding fails with HTTP 403 on current Colab runtimes.
+/// `/colab/ssh` port forwarding fails with HTTP 403 on current Colab runtimes. It upgrades the CLI
+/// with the tool that installed it, or says to when the app cannot; a failed upgrade shows why,
+/// with its log, since the install step that shows them is hidden once the CLI is installed.
 fn cli_upgrade_banner(state: &AppState, handle: &Entity<AppState>, cx: &App) -> Option<AnyElement> {
     let version = state.outdated_cli_version()?;
     let theme = cx.theme();
     let running = state.is_busy(Op::Install);
     let cancelling = state.is_cancelling(Op::Install);
+    let method = state.cli_upgrade_method();
     let body = if running {
         tr(cx, keys::INSTALL_RUNNING)
-    } else if matches!(state.install().phase, InstallPhase::Failed(_)) {
-        tr(cx, keys::INSTALL_FAILED)
     } else {
-        tr_args(cx, keys::CLI_UPGRADE_BODY, &[("min", MIN_CLI_VERSION)])
+        let needed = tr_args(cx, keys::CLI_UPGRADE_BODY, &[("min", MIN_CLI_VERSION)]);
+        match method {
+            Some(_) => needed,
+            None => format!("{needed}\n{}", tr(cx, keys::CLI_UPGRADE_MANUAL)).into(),
+        }
+    };
+    let failure = match &state.install().phase {
+        InstallPhase::Failed(error) if !running && method.is_some() => Some(error),
+        _ => None,
     };
     let actions = if running {
         let cancel = handle.clone();
@@ -132,57 +143,73 @@ fn cli_upgrade_banner(state: &AppState, handle: &Entity<AppState>, cx: &App) -> 
             .on_click(move |_, _, cx| cancel.update(cx, AppState::cancel_install)),
         ))
     } else {
-        let primary = if state.settings().colab_path.is_some() {
-            banner_button(
+        let primary = if method.is_some() {
+            Some(banner_button(
+                CLI_UPGRADE_START_SELECTOR,
+                tr(cx, keys::ACTION_UPGRADE_CLI),
+                true,
+                handle,
+                AppState::start_upgrade,
+            ))
+        } else if state.settings().colab_path.is_some() {
+            Some(banner_button(
                 CLI_UPGRADE_SETTINGS_SELECTOR,
                 tr(cx, keys::NEW_OPEN_SETTINGS),
                 true,
                 handle,
                 AppState::open_host_setting,
-            )
+            ))
         } else {
-            banner_button(
-                CLI_UPGRADE_START_SELECTOR,
-                tr(cx, keys::ACTION_UPGRADE_CLI),
-                true,
-                handle,
-                AppState::start_install,
-            )
+            None
         };
+        let check_is_primary = primary.is_none();
         div()
             .flex()
             .flex_wrap()
             .gap_2()
-            .child(primary)
+            .children(primary)
             .child(banner_button(
                 CLI_UPGRADE_CHECK_SELECTOR,
                 tr(cx, keys::ACTION_CHECK_AGAIN),
-                false,
+                check_is_primary,
                 handle,
                 AppState::check_environment,
             ))
     };
-    Some(
-        tagged(
-            CLI_UPGRADE_NOTICE_SELECTOR,
-            div()
-                .w_full()
-                .max_w(theme.container_width(ContainerSize::Lg))
-                .mx_auto()
-                .px_6()
-                .pt_4()
-                .child(
-                    Alert::new(
-                        CLI_UPGRADE_NOTICE_SELECTOR,
-                        Severity::Warning,
-                        tr_args(cx, keys::CLI_UPGRADE_TITLE, &[("version", version)]),
-                    )
-                    .body(body)
-                    .action(actions),
-                ),
-        )
+    let notice = Alert::new(
+        CLI_UPGRADE_NOTICE_SELECTOR,
+        Severity::Warning,
+        tr_args(cx, keys::CLI_UPGRADE_TITLE, &[("version", version)]),
+    )
+    .body(body)
+    .action(actions);
+    let mut column = div()
         .w_full()
-        .into_any_element(),
+        .max_w(theme.container_width(ContainerSize::Lg))
+        .mx_auto()
+        .px_6()
+        .pt_4()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(notice);
+    if let Some(error) = failure {
+        column = column.child(error_view::alert(
+            CLI_UPGRADE_ERROR_ID,
+            Some(tr(cx, keys::INSTALL_FAILED)),
+            error,
+            None,
+            handle,
+            cx,
+        ));
+        if !state.install().lines.is_empty() {
+            column = column.child(overview::install_log(state, cx));
+        }
+    }
+    Some(
+        tagged(CLI_UPGRADE_NOTICE_SELECTOR, column)
+            .w_full()
+            .into_any_element(),
     )
 }
 

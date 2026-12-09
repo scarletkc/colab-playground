@@ -3,7 +3,7 @@
 use colab_playground::{
     platform::{EnvironmentKind, environment_kind},
     route::Route,
-    state::{EnvironmentStep, InstallPhase, Load, Op, StepState, checklist},
+    state::{EnvironmentStep, InstallPhase, Load, Op, StepState, checklist, upgrade_method},
     ui::pages::{
         defaults::field_selector,
         overview::{
@@ -17,6 +17,7 @@ use colab_playground::{
 use colab_playground_core::{
     ErrorKind,
     accounts::AccountsView,
+    backend::InstallMethod,
     host::ProbeReport,
     mock::{MockFailures, MockScenario},
 };
@@ -315,4 +316,88 @@ fn outdated_custom_colab_path_points_to_settings_instead_of_in_app_upgrade(
     assert!(app.shown("cli-upgrade-settings"));
     app.click("cli-upgrade-settings");
     assert_eq!(app.route(), Route::Settings);
+}
+
+#[gpui::test]
+fn a_failed_upgrade_shows_why_and_its_log_in_the_banner(cx: &mut TestAppContext) {
+    let mut app = TestApp::with(
+        cx,
+        Options {
+            failures: MockFailures {
+                cli_outdated: true,
+                install_fails: true,
+                ..MockFailures::default()
+            },
+            ..Options::default()
+        },
+    );
+    app.click(Route::Sessions.nav_selector());
+    app.click("cli-upgrade-start");
+    let log: Vec<String> = app.read(|state, _| {
+        state
+            .install()
+            .lines
+            .iter()
+            .map(|line| line.text.clone())
+            .collect()
+    });
+    assert!(
+        log.first()
+            .is_some_and(|line| line.contains("uv tool install --upgrade")),
+        "the uv-installed CLI is upgraded with uv: {log:?}"
+    );
+    assert!(app.shown("cli-upgrade-notice"), "the CLI is still outdated");
+    assert!(
+        app.shown("error-cli-upgrade"),
+        "the failure is explained on the page where it was started"
+    );
+    assert!(app.shown(INSTALL_LOG_SELECTOR), "its log is there to read");
+
+    app.fail(|failures| failures.install_fails = false);
+    app.click("cli-upgrade-start");
+    assert!(!app.shown("cli-upgrade-notice"));
+    assert!(!app.shown("error-cli-upgrade"));
+}
+
+#[test]
+fn an_upgrade_uses_the_tool_that_installed_the_cli() {
+    let probe = |colab: &str, helper: &str, uv: bool| ProbeReport {
+        colab: Some(colab.into()),
+        helper_python: Some(helper.into()),
+        uv: uv.then(|| "/home/u/.local/bin/uv".into()),
+        python3: Some("/usr/bin/python3".into()),
+        home: Some("/home/u".into()),
+        ..ProbeReport::default()
+    };
+    let uv_tool = "/home/u/.local/share/uv/tools/google-colab-cli/bin/python";
+    assert_eq!(
+        upgrade_method(&probe("/home/u/.local/bin/colab", uv_tool, true)),
+        Some(InstallMethod::Uv)
+    );
+    assert_eq!(
+        upgrade_method(&probe("/home/u/.local/bin/colab", uv_tool, false)),
+        Some(InstallMethod::InstallUvThenCli),
+        "uv went missing, so its installer comes first"
+    );
+    assert_eq!(
+        upgrade_method(&probe("/home/u/.local/bin/colab", "/usr/bin/python3", true)),
+        Some(InstallMethod::PipUser),
+        "pip --user, even with uv present: uv would refuse to overwrite it"
+    );
+    for (colab, helper) in [
+        (
+            "/home/u/.local/bin/colab",
+            "/home/u/.local/share/pipx/venvs/google-colab-cli/bin/python",
+        ),
+        ("/home/u/venv/bin/colab", "/home/u/venv/bin/python"),
+        ("/usr/local/bin/colab", "/usr/bin/python3"),
+        ("/home/u2/.local/bin/colab", "/usr/bin/python3"),
+    ] {
+        assert_eq!(
+            upgrade_method(&probe(colab, helper, true)),
+            None,
+            "{colab} on {helper} was installed by another tool"
+        );
+    }
+    assert_eq!(upgrade_method(&ProbeReport::default()), None);
 }

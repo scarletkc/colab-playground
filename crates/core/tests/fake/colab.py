@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Fake `colab` CLI for the core's integration tests (never the real one).
 
-Mimics the observable behaviour of google-colab-cli 0.8.0 that the core relies
-on: global ``--config`` state files and their pruning, ``sessions`` / ``usage``
+Mimics the observable behaviour of google-colab-cli 0.8.1 that the core relies
+on (``new`` fails the way 0.8.0 printed it, which the core still reads):
+global ``--config`` state files and their pruning, ``sessions`` / ``usage``
 / ``new`` / ``exec`` / ``stop`` / ``version`` / ``whoami`` output formats and
 exit codes, the copy-paste OAuth prompt, HTTP 400 for unentitled
 accelerators, an allocation request Colab never answers, ``ssh --proxy-mode``

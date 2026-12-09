@@ -1071,6 +1071,10 @@ pub(super) const MESSAGES: Messages = &[
         CLI_UPGRADE_BODY,
         "連接埠轉發需要 google-colab-cli {min} 或更新版本（舊版本會傳回 HTTP 403）。",
     ),
+    (
+        CLI_UPGRADE_MANUAL,
+        "應用程式的安裝程式不會取代這一份：請用當初安裝它的工具升級，然後點「重新檢查」。",
+    ),
     (UPDATE_DISMISS, "不再提示"),
     (UPDATE_BADGE, "新版本"),
     (SETTINGS_LICENSE_TITLE, "授權條款"),

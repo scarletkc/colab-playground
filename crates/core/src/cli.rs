@@ -1025,12 +1025,9 @@ Read timed out. (read timeout=120)";
         assert!(ok_081.result.is_none());
         assert!(ok_081.stderr.contains("ZeroDivisionError"));
 
-        let ok_sysexit = parse_exec_output(exec_out(
-            Some(2),
-            "",
-            "An exception has occurred, use %tb to see the full traceback.\n\nSystemExit: 2\n",
-        ))
-        .unwrap();
+        // 0.8.1 prints only the message of `sys.exit("boom")`, and exits 1. A bare `sys.exit(2)`
+        // exits 2 with nothing on stderr, which reads as a CLI failure; no snippet exits.
+        let ok_sysexit = parse_exec_output(exec_out(Some(1), "", "boom\n")).unwrap();
         assert!(ok_sysexit.result.is_none());
 
         // Known CLI-level failures stay Err with their specific ErrorKind.

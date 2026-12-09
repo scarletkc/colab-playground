@@ -684,6 +684,7 @@ catalog_keys! {
     UPDATE_NOTICE_TITLE => "app.b7.update_notice_title",
     CLI_UPGRADE_TITLE => "app.cli_upgrade.title",
     CLI_UPGRADE_BODY => "app.cli_upgrade.body",
+    CLI_UPGRADE_MANUAL => "app.cli_upgrade.manual",
     UPDATE_NOT_CHECKED => "app.b7.update_not_checked",
     UPDATE_OPEN_PAGE => "app.b7.update_open_page",
     UPDATE_TITLE => "app.b7.update_title",

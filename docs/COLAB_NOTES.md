@@ -168,11 +168,12 @@ when changing either.
   commands). `--timeout` is an *idle* limit (seconds without output; default
   30, 0 = none).
 - In 0.8.0 it exited **0 even when the code raised**; since 0.8.1 a remote
-  Python exception exits non-zero (1, or `N` for `SystemExit(N)`), with the
-  traceback on stderr. Snippets therefore still print one marker line
-  (`__CPG_RESULT__ {json}`) on success. CLI-level failures also exit non-zero:
-  "appears to be lost (404/401)", "Session '…' not found.", "Connection was
-  lost.", "Timeout waiting for …".
+  Python exception exits **1** with the traceback on stderr. `sys.exit(N)`
+  exits `N` and prints nothing (`sys.exit("msg")`: 1, and only the message).
+  Snippets therefore still print one marker line (`__CPG_RESULT__ {json}`) on
+  success. CLI-level failures also exit non-zero: "appears to be lost
+  (404/401)", "Session '…' not found.", "Connection was lost.", "Timeout
+  waiting for …".
 - `--env K=V` is implemented by prepending `os.environ[K] = V` to the code, so:
   - values **persist in the kernel process** afterwards;
   - the CLI records every executed cell locally, prelude included, in
@@ -195,11 +196,10 @@ when changing either.
 
 ## `colab ssh`
 
-- **Minimum CLI version 0.8.1:** since 2026-12-02, Colab runtimes reject
+- **It needs 0.8.1 or later:** since 2026-12-02, Colab runtimes reject
   `/colab/ssh` WebSocket upgrades carrying an `Origin` header with **HTTP 403**.
-  CLI 0.8.0 sends `Origin` by default and fails on every fresh runtime; 0.8.1
-  passes `suppress_origin=True` (upstream #325). The app warns when the
-  installed CLI is below `0.8.1` and offers an in-app upgrade (`--upgrade`).
+  CLI 0.8.0 sends `Origin` by default and fails on every fresh runtime with
+  "Forbidden (HTTP 403)"; 0.8.1 passes `suppress_origin=True` (upstream #325).
 - A runtime allows **one** concurrent `colab ssh` connection; a second gets
   **HTTP 429** ("Already-active SSH session"). Background status polling over
   ssh once blocked the tunnel (and vice versa). The tunnel owns the ssh slot;

@@ -1234,6 +1234,10 @@ pub(super) const MESSAGES: Messages = &[
         CLI_UPGRADE_BODY,
         "Port forwarding requires google-colab-cli {min} or newer (earlier versions fail with HTTP 403).",
     ),
+    (
+        CLI_UPGRADE_MANUAL,
+        "The app's installer would not replace this copy: upgrade it with the tool that installed it, then choose \"Check again\".",
+    ),
     (UPDATE_DISMISS, "Dismiss"),
     (UPDATE_BADGE, "New"),
     (SETTINGS_LICENSE_TITLE, "Licence"),
