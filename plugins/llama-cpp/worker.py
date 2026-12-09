@@ -380,7 +380,12 @@ def read_gguf_header(repo, path, nbytes=16 * 1024 * 1024):
 
 
 def candidate_tags():
-    # Use git ls-remote instead of GitHub API (rate-limited on shared Colab IPs) or releases/latest (no assets).
+    """Newest few bNNNN build tags, then the verified fallback.
+
+    Not releases/latest (points at v1.0.0 without assets) and not the GitHub API
+    (Colab's shared egress IPs get rate-limited); `git ls-remote` has neither
+    problem. The newest tag may still be uploading, so try several.
+    """
     if TAG != "latest":
         return [TAG]
     tags = []

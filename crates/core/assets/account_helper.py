@@ -528,6 +528,9 @@ def _redact_json(value, needles):
 
 
 def op_history_redact(args):
+    """history-redact <session>: replace secret values (a JSON list on stdin)
+    with *** in the CLI's history file for that session. The CLI records each
+    executed cell, including the os.environ prelude it builds from --env."""
     if len(args) != 1 or not SESSION_RE.match(args[0]):
         raise Fail("invalid_input", "history-redact <session>", field="session")
     try:

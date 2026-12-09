@@ -211,6 +211,7 @@ def simulate(code, env, s, ep, a):
             gpu = "NVIDIA A100-SXM4-80GB" if (a.get("vram") or 0) > 50000 else "NVIDIA A100-SXM4-40GB"
         return {"gpu": gpu, "vram_mib": a.get("vram")}
     if "--hooks-stdin" in code:
+        # Start: replaces any watchdog; it keeps running unless the knob makes it exit at once.
         dl, idle = env.get("CPG_WD_DEADLINE_S", "none"), env.get("CPG_WD_IDLE_S", "none")
         a["watchdog_starts"] = a.get("watchdog_starts", 0) + 1
         a["watchdog"] = {"deadline_epoch": None if dl == "none" else now + float(dl),
@@ -363,7 +364,8 @@ def cmd_stop(state_path, args):
         time.sleep(0.05)
     s = fc.server()
     mine = fc.account_state(s, name)["assignments"]
-    # Like the CLI: an endpoint not assigned to this account is pruned, not stopped.
+    # Like the CLI: a record without token expiry is refreshed from the
+    # server; an endpoint not assigned to this account is pruned, not stopped.
     if rec["endpoint"] not in mine:
         del records[session]
         fc.write_json(state_path, records)
@@ -413,6 +415,7 @@ def cmd_ssh(state_path, args):
     if fc.knob("ssh_busy"):
         err("[colab] Already-active SSH session (HTTP 429): another `colab ssh` is connected to this runtime. Disconnect it and retry.")
         return 1
+    # Bridge: stay connected until ssh closes our stdin.
     while sys.stdin.buffer.read(1024):
         pass
     return 0
@@ -421,6 +424,8 @@ def cmd_ssh(state_path, args):
 def cmd_drivemount(state_path, args):
     name = require_account()
     session = opt(args, "-s", "--session")
+    # The real one is in the CLI's automation module, which only the drive wrapper's interpreter
+    # has here.
     automation = sys.modules.get("colab_cli.commands.automation")
     if automation is None:
         err("fake colab: drivemount runs only under the fake interpreter")

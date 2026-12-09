@@ -122,6 +122,8 @@ def duration(seconds):
 
 
 def notebook_url(link):
+    """The address that serves the file behind `link`: links copied from
+    GitHub, Hugging Face, Google Drive or "Open in Colab" name a page."""
     parts = urllib.parse.urlsplit(link)
     host = (parts.hostname or "").lower()
     if parts.scheme.lower() != "https" or not host:
@@ -256,6 +258,13 @@ def cell_tags(cell):
 
 
 def set_parameters(cells, params, new_cell):
+    """Sets `params` in the notebook's `cells`: each value replaces the default
+    of the Colab form fields with its name; the rest go into a new cell (made
+    by `new_cell(source)`) after the cell tagged ``parameters``, or at the top.
+    A cell that an earlier papermill run injected is dropped either way, as
+    papermill does, since it could set a form field's name again after the
+    form. Returns the names set in form fields and the names set in the new
+    cell."""
     in_form = set()
     for cell in cells:
         if cell.get("cell_type") != "code":
@@ -394,6 +403,8 @@ def save_html(nb, path):
 
 
 def run_cells(nb, ipynb_path):
+    """Runs the code cells in order; returns how many ran. Fails the run at
+    the first cell that raises, after saving the notebook up to there."""
     from nbclient import NotebookClient
     from nbclient.exceptions import CellExecutionError, DeadKernelError
 
@@ -481,7 +492,7 @@ class ResultsHandler(http.server.SimpleHTTPRequestHandler):
         super().do_HEAD()
 
     def log_message(self, *_):
-        pass
+        pass  # the run log is for the notebook
 
 
 def results_server():
@@ -551,6 +562,7 @@ def main():
     busy.set()
     if params:
         outputs["parameters"] = ", ".join(params)
+    # Nothing runs any more, but the runtime still bills: say so where the run ends.
     status("ready", "results", "ran %d %s in %s; the results are in %s, and the runtime keeps billing "
            "until it is stopped" % (total, "cell" if total == 1 else "cells", took, OUTPUTS),
            progress=1.0, outputs=outputs)
