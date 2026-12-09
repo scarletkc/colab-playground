@@ -329,7 +329,8 @@ def _cpg_pid(d):
 /// Keeps the session/group leader alive until every other member of its process group exits,
 /// pinning the `(pid, start_time)` identity so [`crate::backend::Backend::poll_code`] and
 /// [`crate::backend::Backend::stop_code`] stay immune to PID reuse while tracking background
-/// children.
+/// children. The group counts as empty only once two scans in a row find no member: a member
+/// that forks and exits while one scan runs hides its child from that scan alone.
 const CODE_WRAPPER: &str = r#"import os, signal, subprocess, sys, time
 _sig = [False]
 def _on_term(*_):
@@ -348,7 +349,8 @@ if not _sig[0]:
     _rc = _c.wait()
 _pg = b"%d" % _me
 if os.path.isdir("/proc"):
-    while True:
+    _quiet = 0
+    while _quiet < 2:
         _left = False
         for _n in os.listdir("/proc"):
             if not _n.isdigit() or int(_n) == _me:
@@ -361,9 +363,9 @@ if os.path.isdir("/proc"):
                     break
             except Exception:
                 pass
-        if not _left:
-            break
-        time.sleep(0.2)
+        _quiet = 0 if _left else _quiet + 1
+        if _quiet < 2:
+            time.sleep(0.2)
 if not _sig[0]:
     _code = _rc if _rc >= 0 else 128 - _rc
     with open(_d + "/exit.tmp", "w") as _fh:
