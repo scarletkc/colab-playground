@@ -163,9 +163,11 @@ const UV_TOOL_ENV: &str = "/uv/tools/google-colab-cli/";
 
 /// How the app can upgrade the `colab` the probe found: with the tool that installed it, or not
 /// at all. Another installer would not replace that copy: `uv` refuses to overwrite a `colab` it
-/// did not install, and a copy elsewhere would leave the old one first on `PATH`. So `uv` when
-/// the CLI's interpreter is in uv's tool folder, `pip --user` when the CLI is in the home folder
-/// and runs on the `python3` pip would use, and `None` for pipx, a venv or a system package.
+/// did not install, a copy elsewhere would leave the old one first on `PATH`, and pip refuses
+/// `--user` inside a virtualenv. So `uv` when the CLI's interpreter is in uv's tool folder,
+/// `pip --user` when the CLI is in pip's user scripts folder (`~/.local/bin`, or
+/// `~/Library/Python/X.Y/bin` on macOS) and runs on the `python3` pip would use, and `None` for
+/// pipx, a venv, conda or a system package.
 pub fn upgrade_method(report: &ProbeReport) -> Option<InstallMethod> {
     let helper = report.helper_python.as_deref()?;
     if helper.contains(UV_TOOL_ENV) {
@@ -175,13 +177,16 @@ pub fn upgrade_method(report: &ProbeReport) -> Option<InstallMethod> {
             InstallMethod::InstallUvThenCli
         });
     }
-    let home = report.home.as_deref()?;
-    let in_home = report
+    let rest = report
         .colab
         .as_deref()?
-        .strip_prefix(home)
-        .is_some_and(|rest| rest.starts_with('/'));
-    (in_home && report.python3.as_deref() == Some(helper)).then_some(InstallMethod::PipUser)
+        .strip_prefix(report.home.as_deref()?)?;
+    let user_scripts = rest == "/.local/bin/colab"
+        || rest
+            .strip_prefix("/Library/Python/")
+            .and_then(|version| version.strip_suffix("/bin/colab"))
+            .is_some_and(|version| !version.contains('/'));
+    (user_scripts && report.python3.as_deref() == Some(helper)).then_some(InstallMethod::PipUser)
 }
 
 impl AppState {
@@ -270,8 +275,12 @@ impl AppState {
     }
 
     /// Upgrades the installed CLI with the tool that installed it; does nothing when the app
-    /// cannot.
+    /// cannot, or while a check runs: the check after the upgrade would be dropped as a
+    /// duplicate, and the running one may report the old version.
     pub fn start_upgrade(&mut self, cx: &mut Context<Self>) {
+        if self.is_busy(Op::Environment) {
+            return;
+        }
         if let Some(method) = self.cli_upgrade_method() {
             self.run_install(method, cx);
         }

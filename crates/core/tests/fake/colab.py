@@ -178,6 +178,10 @@ def watchdog_reply(wd, now):
             "alive": bool(wd.get("running"))}
 
 
+class Raised(Exception):
+    """The code raised in the kernel: 0.8.1 exits 1 after printing the traceback."""
+
+
 def run_code_snippet(code, env, ep):
     vm = os.path.join(fc.STATE, "vm", ep)
     content = os.path.join(vm, "content")
@@ -191,7 +195,7 @@ def run_code_snippet(code, env, ep):
             exec(compile(code, "<cell>", "exec"), {"__name__": "__main__"})
     except Exception as exc:
         err("Traceback (most recent call last):\n%s: %s" % (type(exc).__name__, exc))
-        return None
+        raise Raised() from None
     finally:
         os.environ.clear()
         os.environ.update(saved)
@@ -329,7 +333,12 @@ def cmd_exec(state_path, args):
     except SyntaxError as exc:
         err("Traceback (most recent call last):\nSyntaxError: %s" % exc)
         return 1
-    result = simulate(code, env, s, ep, a)
+    try:
+        result = simulate(code, env, s, ep, a)
+    except Raised:
+        fc.save_server(s)
+        record_history(session, env, code, None)
+        return 1
     fc.save_server(s)
     if result is not None:
         out(MARK + json.dumps(result))

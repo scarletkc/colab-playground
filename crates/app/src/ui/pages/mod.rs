@@ -144,21 +144,29 @@ fn cli_upgrade_banner(state: &AppState, handle: &Entity<AppState>, cx: &App) -> 
         ))
     } else {
         let primary = if method.is_some() {
-            Some(banner_button(
-                CLI_UPGRADE_START_SELECTOR,
-                tr(cx, keys::ACTION_UPGRADE_CLI),
-                true,
-                handle,
-                AppState::start_upgrade,
-            ))
+            let start = handle.clone();
+            Some(
+                tagged(
+                    CLI_UPGRADE_START_SELECTOR,
+                    Button::new(CLI_UPGRADE_START_SELECTOR, tr(cx, keys::ACTION_UPGRADE_CLI))
+                        .primary()
+                        .size(ControlSize::Sm)
+                        .disabled(state.is_busy(Op::Environment))
+                        .on_click(move |_, _, cx| start.update(cx, AppState::start_upgrade)),
+                )
+                .into_any_element(),
+            )
         } else if state.settings().colab_path.is_some() {
-            Some(banner_button(
-                CLI_UPGRADE_SETTINGS_SELECTOR,
-                tr(cx, keys::NEW_OPEN_SETTINGS),
-                true,
-                handle,
-                AppState::open_host_setting,
-            ))
+            Some(
+                banner_button(
+                    CLI_UPGRADE_SETTINGS_SELECTOR,
+                    tr(cx, keys::NEW_OPEN_SETTINGS),
+                    true,
+                    handle,
+                    AppState::open_host_setting,
+                )
+                .into_any_element(),
+            )
         } else {
             None
         };

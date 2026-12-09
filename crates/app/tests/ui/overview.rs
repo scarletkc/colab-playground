@@ -353,10 +353,50 @@ fn a_failed_upgrade_shows_why_and_its_log_in_the_banner(cx: &mut TestAppContext)
     );
     assert!(app.shown(INSTALL_LOG_SELECTOR), "its log is there to read");
 
-    app.fail(|failures| failures.install_fails = false);
+    // Only the retried install may bring the CLI up to date.
+    app.fail(|failures| failures.cli_outdated = true);
     app.click("cli-upgrade-start");
+    let log: Vec<String> = app.read(|state, _| {
+        state
+            .install()
+            .lines
+            .iter()
+            .map(|line| line.text.clone())
+            .collect()
+    });
+    assert!(
+        log.iter()
+            .any(|line| line.contains("Installed 1 executable: colab")),
+        "{log:?}"
+    );
     assert!(!app.shown("cli-upgrade-notice"));
     assert!(!app.shown("error-cli-upgrade"));
+}
+
+#[gpui::test]
+fn no_upgrade_starts_while_a_check_runs(cx: &mut TestAppContext) {
+    let mut app = TestApp::with(
+        cx,
+        Options {
+            failures: MockFailures {
+                cli_outdated: true,
+                ..MockFailures::default()
+            },
+            ..Options::default()
+        },
+    );
+    // The check after the upgrade would be dropped as a duplicate of this one, which may
+    // still report the old version.
+    app.update_and_draw(|state, cx| {
+        state.check_environment(cx);
+        state.start_upgrade(cx);
+    });
+    app.settle();
+    assert_eq!(
+        app.read(|state, _| state.install().phase.clone()),
+        InstallPhase::Idle
+    );
+    assert!(app.shown("cli-upgrade-notice"));
 }
 
 #[test]
@@ -392,6 +432,7 @@ fn an_upgrade_uses_the_tool_that_installed_the_cli() {
         ("/home/u/venv/bin/colab", "/home/u/venv/bin/python"),
         ("/usr/local/bin/colab", "/usr/bin/python3"),
         ("/home/u2/.local/bin/colab", "/usr/bin/python3"),
+        ("/home/u/miniconda3/bin/colab", "/usr/bin/python3"),
     ] {
         assert_eq!(
             upgrade_method(&probe(colab, helper, true)),
@@ -399,5 +440,23 @@ fn an_upgrade_uses_the_tool_that_installed_the_cli() {
             "{colab} on {helper} was installed by another tool"
         );
     }
+    let mac = ProbeReport {
+        home: Some("/Users/u".into()),
+        ..probe(
+            "/Users/u/Library/Python/3.9/bin/colab",
+            "/usr/bin/python3",
+            false,
+        )
+    };
+    assert_eq!(upgrade_method(&mac), Some(InstallMethod::PipUser));
+    let active_venv = ProbeReport {
+        python3: Some("/home/u/venv/bin/python3".into()),
+        ..probe("/home/u/venv/bin/colab", "/home/u/venv/bin/python3", true)
+    };
+    assert_eq!(
+        upgrade_method(&active_venv),
+        None,
+        "pip refuses --user in the virtualenv that supplies python3"
+    );
     assert_eq!(upgrade_method(&ProbeReport::default()), None);
 }
