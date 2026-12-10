@@ -19,7 +19,7 @@ use colab_playground_core::backend::{
     Backend, PluginRunEvent, PluginRunOutcome, PluginRunSpec, RunTarget, Runtime, RuntimeRef,
     StopOptions,
 };
-use colab_playground_core::cli::Cli;
+use colab_playground_core::cli::{Cli, StopOutcome};
 use colab_playground_core::drive::DriveStep;
 use colab_playground_core::guard::GuardPolicy;
 use colab_playground_core::http::NoHttp;
@@ -453,7 +453,7 @@ fn cli_version_and_missing_toolchain() {
     let f = fixture();
     let tc = f.cfg.toolchain.clone().unwrap();
     let cli = Cli::new(Host::Local, tc.colab, f.cfg.base_env.clone());
-    assert_eq!(cli.version(&nc()).unwrap(), "0.8.0-fake");
+    assert_eq!(cli.version(&nc()).unwrap(), "0.8.1-fake");
 
     let mut cfg = f.cfg.clone();
     cfg.toolchain = Some(Toolchain {
@@ -2663,7 +2663,7 @@ fn probe_uses_configured_colab_path_instead_of_path_binary() {
     let expected = f.cfg.toolchain.clone().unwrap();
     let report = f.b.probe(&nc()).unwrap();
     assert_eq!(report.colab.as_deref(), Some(expected.colab.as_str()));
-    assert_eq!(report.colab_version.as_deref(), Some("0.8.0-fake"));
+    assert_eq!(report.colab_version.as_deref(), Some("0.8.1-fake"));
     assert_eq!(
         report.helper_python.as_deref(),
         Some(expected.helper_python.as_str())
@@ -2700,7 +2700,7 @@ fn probe_uses_configured_colab_path_instead_of_path_binary() {
         r2.colab.as_deref(),
         Some(custom_colab.to_string_lossy().as_ref())
     );
-    assert_eq!(r2.colab_version.as_deref(), Some("0.8.0-fake"));
+    assert_eq!(r2.colab_version.as_deref(), Some("0.8.1-fake"));
     assert_eq!(
         r2.helper_python.as_deref(),
         Some(custom_py.to_string_lossy().as_ref())
@@ -3088,6 +3088,100 @@ fn stopping_code_ends_what_it_started_too() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn background_child_keeps_code_run_active_and_stoppable_after_shell_exits() {
+    use colab_playground_core::backend::CodeLanguage;
+    let f = fixture();
+    f.adopt_alice();
+    f.provision("box", Accelerator::None);
+    let target = listed_ref(&f, "box");
+
+    // 1. A SIGTERM-terminating background child outlives the shell (which exits 0): stopping must
+    //    end the child cleanly on SIGTERM and suppress writing the shell's exit code 0.
+    let wait_for_pids = |run: &colab_playground_core::backend::CodeRun| {
+        let (mut output, mut offset) = (String::new(), 0);
+        let end = Instant::now() + Duration::from_secs(30);
+        loop {
+            assert!(Instant::now() < end, "{output}");
+            let poll = f.b.poll_code(run, offset, &nc()).unwrap();
+            assert!(poll.running);
+            output.push_str(&poll.output);
+            offset = poll.offset;
+            let shell = output
+                .lines()
+                .find_map(|l| l.strip_prefix("shell ")?.trim().parse::<u32>().ok());
+            let child = output
+                .lines()
+                .find_map(|l| l.strip_prefix("bg-ready ")?.trim().parse::<u32>().ok());
+            if let (Some(shell), Some(child)) = (shell, child) {
+                while process_runs(shell) {
+                    assert!(Instant::now() < end, "shell {shell} never exited");
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                return (child, offset);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+
+    let sigterm_code = "echo \"shell $$\"\npython3 -c 'import os, time; \
+                        print(\"bg-ready\", os.getpid(), flush=True); time.sleep(300)' &\n";
+    let run_term =
+        f.b.start_code(&target, CodeLanguage::Bash, sigterm_code, &nc())
+            .unwrap();
+    let (child_term, offset_term) = wait_for_pids(&run_term);
+    assert!(process_runs(child_term));
+    let still_term = f.b.poll_code(&run_term, offset_term, &nc()).unwrap();
+    assert!(still_term.running, "background child keeps run active");
+    assert_eq!(still_term.exit_code, None);
+
+    assert!(
+        f.b.stop_code(&run_term, &nc()).unwrap(),
+        "group is stoppable"
+    );
+    assert!(!process_runs(child_term), "SIGTERM ended background child");
+    let done_term = f.b.poll_code(&run_term, still_term.offset, &nc()).unwrap();
+    assert!(!done_term.running);
+    assert_eq!(
+        done_term.exit_code, None,
+        "stopped by SIGTERM must not report the shell's earlier exit 0"
+    );
+    assert!(
+        !f.b.stop_code(&run_term, &nc()).unwrap(),
+        "nothing left to stop"
+    );
+
+    // 2. A SIGTERM-ignoring background child outlives the shell and is terminated by SIGKILL.
+    let sigkill_code = "echo \"shell $$\"\npython3 -c 'import os, signal, time; \
+                        signal.signal(signal.SIGTERM, signal.SIG_IGN); \
+                        print(\"bg-ready\", os.getpid(), flush=True); time.sleep(300)' &\n";
+    let run_kill =
+        f.b.start_code(&target, CodeLanguage::Bash, sigkill_code, &nc())
+            .unwrap();
+    let (child_kill, offset_kill) = wait_for_pids(&run_kill);
+    assert!(process_runs(child_kill));
+    let still_kill = f.b.poll_code(&run_kill, offset_kill, &nc()).unwrap();
+    assert!(still_kill.running);
+    assert!(f.b.stop_code(&run_kill, &nc()).unwrap());
+    assert!(
+        !process_runs(child_kill),
+        "SIGKILL ended SIGTERM-ignoring background child"
+    );
+    let done_kill = f.b.poll_code(&run_kill, still_kill.offset, &nc()).unwrap();
+    assert!(!done_kill.running);
+    assert_eq!(done_kill.exit_code, None);
+
+    // 3. A short-lived background child finishes naturally and preserves the script's exit code.
+    let short = "(sleep 0.5; echo bg-done) &\nexit 7\n";
+    let run2 =
+        f.b.start_code(&target, CodeLanguage::Bash, short, &nc())
+            .unwrap();
+    let (out2, last2) = run_to_end(&f, &run2);
+    assert!(out2.contains("bg-done"), "got: {out2:?}");
+    assert_eq!(last2.exit_code, Some(7));
+}
+
 #[test]
 fn refresh_usage_skips_assignments_for_accounts_without_live_sessions() {
     let f = fixture();
@@ -3292,5 +3386,110 @@ fn persistent_helper_reuses_worker_recovers_after_crash_and_preserves_parallel_o
         f.helper_call_pids().last().unwrap().1,
         post_keyring_pid,
         "pre-cancelled call should not discard the live worker"
+    );
+}
+
+#[test]
+fn drive_propagation_failure_on_cli_0_8_1_does_not_mark_connected_and_retries_on_legacy_too() {
+    // 0.8.1 sends an empty colab_reply even after reporting a propagation failure;
+    // the wrapper must still answer the kernel with an error, avoid recording Drive
+    // as connected, and ask the user again.
+    let f = fixture();
+    f.adopt_alice();
+    f.install_drive_plugin();
+    f.provision("drv081", Accelerator::None);
+    let mut saw_unrecorded_after_miss = false;
+    let (result, events) =
+        run_answering(&f, f.drive_run(true, Some("drv081")), &nc(), |n, a, s| {
+            if n == 2 {
+                saw_unrecorded_after_miss = !f.drive_on_record("drv081");
+                f.knob("drive_consent", json!(true));
+            }
+            f.b.confirm_drive_access(a, s).unwrap();
+        });
+    let out = result.unwrap();
+    assert!(
+        saw_unrecorded_after_miss,
+        "propagation failure must not mark drive_connected_at on the ledger"
+    );
+    assert!(
+        drive_steps(&events).contains(&DriveStep::Missed),
+        "expected Missed step on 0.8.1 propagation failure, got {:?}",
+        drive_steps(&events)
+    );
+    assert_eq!(f.drive_answers(&out.session), json!(["error", "ok"]));
+
+    // 0.8.0 left the kernel unanswered on propagation failure; keep supporting it.
+    let f_legacy = fixture();
+    f_legacy.adopt_alice();
+    f_legacy.install_drive_plugin();
+    f_legacy.knob("drive_legacy_no_reply", json!(true));
+    let (result, events) = run_answering(
+        &f_legacy,
+        f_legacy.drive_run(true, None),
+        &nc(),
+        |n, a, s| {
+            if n == 2 {
+                f_legacy.knob("drive_consent", json!(true));
+            }
+            f_legacy.b.confirm_drive_access(a, s).unwrap();
+        },
+    );
+    let out = result.unwrap();
+    assert!(drive_steps(&events).contains(&DriveStep::Missed));
+    assert_eq!(f_legacy.drive_answers(&out.session), json!(["error", "ok"]));
+}
+
+#[test]
+fn stop_and_reap_endpoint_treat_cli_0_8_1_missing_session_stderr_exit_1_as_not_found() {
+    let f = fixture();
+    let alice = f.adopt_alice();
+    let tc = f.cfg.toolchain.clone().unwrap();
+    let cli = Cli::new(Host::Local, tc.colab, f.cfg.base_env.clone());
+    let state = HostPath::new(f.state_file(&alice.id).to_string_lossy().into_owned());
+
+    assert_eq!(
+        cli.stop(&state, "no-such-session", &nc()).unwrap(),
+        StopOutcome::NotFound
+    );
+    let scratch = HostPath::new(f.root.join("hostdata").to_string_lossy().into_owned());
+    assert!(
+        !cli.reap_endpoint(&scratch, "m-s-already-gone", &nc())
+            .unwrap()
+    );
+}
+
+#[test]
+fn exec_and_exec_json_keep_remote_python_exceptions_distinct_from_cli_failures_on_0_8_1() {
+    let f = fixture();
+    let alice = f.adopt_alice();
+    f.provision("ex081", Accelerator::None);
+    let tc = f.cfg.toolchain.clone().unwrap();
+    let cli = Cli::new(Host::Local, tc.colab, f.cfg.base_env.clone());
+    let state = HostPath::new(f.state_file(&alice.id).to_string_lossy().into_owned());
+
+    // Remote Python exception (exits 1 in 0.8.1): `Cli::exec` returns Ok with stderr
+    // intact, and `Cli::exec_json` classifies missing result as Parse (not Other).
+    let out = cli
+        .exec(&state, "ex081", &[], "def broken(:\n", 30, &nc())
+        .expect("remote Python exception should return Ok from Cli::exec");
+    assert!(out.result.is_none());
+    assert!(out.stderr.contains("SyntaxError"), "stderr={}", out.stderr);
+
+    let err = cli
+        .exec_json(&state, "ex081", &[], "def broken(:\n", 30, &nc())
+        .unwrap_err();
+    assert!(
+        err.is(ErrorKind::Parse),
+        "expected Parse for remote Python exception, got {err:?}"
+    );
+
+    // Genuine CLI-level failures still return Err with their specific ErrorKind.
+    let gone = cli
+        .exec(&state, "no-such-session", &[], "print(1)\n", 30, &nc())
+        .unwrap_err();
+    assert!(
+        gone.is(ErrorKind::SessionGone),
+        "expected SessionGone, got {gone:?}"
     );
 }
