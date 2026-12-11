@@ -257,6 +257,11 @@ pub fn parse_version_output(out: &ScriptOutput) -> Result<String> {
 pub fn classify_failure(out: &ScriptOutput) -> Error {
     let all = format!("{}\n{}", out.stdout, out.stderr);
     let has = |s: &str| all.contains(s);
+    let mut detail = std::borrow::Cow::Borrowed(if out.stderr.trim().is_empty() {
+        out.stdout.as_str()
+    } else {
+        out.stderr.as_str()
+    });
     let kind = if matches!(out.code, Some(126) | Some(127))
         && (has("No such file")
             || has("not found")
@@ -280,19 +285,71 @@ pub fn classify_failure(out: &ScriptOutput) -> Error {
         ErrorKind::ConnectionLost
     } else if has("Timeout waiting for") {
         ErrorKind::ExecTimeout
+    } else if let Some(msg) = requests_network_error(out) {
+        detail = std::borrow::Cow::Owned(msg);
+        ErrorKind::Http
     } else {
         ErrorKind::Other
     };
-    let detail = if out.stderr.trim().is_empty() {
-        &out.stdout
-    } else {
-        &out.stderr
-    };
-    let mut e = Error::new(kind).detail(tail(detail, 800));
+    let mut e = Error::new(kind).detail(tail(&detail, 800));
     if let Some(code) = out.code {
         e = e.with("exit_code", code);
     }
     e
+}
+
+/// Extracts a `requests` transport failure (`SSLError`, `ConnectionError`, `ProxyError`,
+/// `ConnectTimeout`) when it is the final exception of a CLI traceback, dropping any rich
+/// traceback frames above it. `ReadTimeout` is intentionally excluded because `colab new`
+/// classifies it as [`ErrorKind::AllocationTimeout`].
+fn requests_network_error(out: &ScriptOutput) -> Option<String> {
+    if !looks_like_cli_error(out) {
+        return None;
+    }
+    let stderr = &out.stderr;
+    const NAMES: &[&str] = &[
+        "SSLError:",
+        "requests.exceptions.SSLError:",
+        "ConnectionError:",
+        "requests.exceptions.ConnectionError:",
+        "ProxyError:",
+        "requests.exceptions.ProxyError:",
+        "ConnectTimeout:",
+        "requests.exceptions.ConnectTimeout:",
+    ];
+    // Look only at the final exception block (after the last rich box or the last
+    // traceback frame) so an earlier chained exception cannot override a different final
+    // error such as `ReadTimeout` or `ColabRequestError`.
+    let tail_block = if let Some(box_at) = stderr.rfind("╰─") {
+        let after_box = &stderr[box_at..];
+        let nl = after_box.find('\n')?;
+        &after_box[nl + 1..]
+    } else if let Some(file_at) = stderr.rfind("File \"") {
+        let after_file = &stderr[file_at..];
+        let mut offset = after_file.find('\n')? + 1;
+        while offset < after_file.len() {
+            let line = &after_file[offset..];
+            if line.starts_with(' ') || line.starts_with('\t') {
+                offset += line.find('\n').map_or(line.len(), |n| n + 1);
+            } else {
+                break;
+            }
+        }
+        &after_file[offset..]
+    } else {
+        stderr
+    };
+    let text = tail_block.trim_start();
+    if !NAMES.iter().any(|name| text.starts_with(name)) {
+        return None;
+    }
+    Some(
+        text.lines()
+            .map(|line| line.trim_end_matches('\r'))
+            .collect::<String>()
+            .trim()
+            .to_owned(),
+    )
 }
 
 /// Whether `colab new` died of the `requests` read timeout: Colab never
@@ -1103,6 +1160,36 @@ Read timed out. (read timeout=120)";
                 !cli_version_below_min(ok),
                 "{ok} should not be flagged as below {MIN_CLI_VERSION}"
             );
+        }
+    }
+
+    #[test]
+    fn cli_requests_network_errors_are_http_without_rich_frames() {
+        let rich_ssl = "│ 729 │ raise ConnectionError(e) │\n╰───╯\nSSLError: HTTPSConnectionPool(host='colab.research.google.c\nom', port=443): Max \nretries exceeded\n";
+        let err = classify_failure(&out(1, "", rich_ssl));
+        assert_eq!(err.kind, ErrorKind::Http);
+        assert_eq!(
+            err.detail,
+            "SSLError: HTTPSConnectionPool(host='colab.research.google.com', port=443): Max retries exceeded"
+        );
+
+        // Remote `colab exec` SSLError (no CLI markers) stays Ok(ExecOutput).
+        let remote = ScriptOutput {
+            code: Some(1),
+            stdout: String::new(),
+            stderr:
+                "Traceback (most recent call last):\n  File \"<stdin>\", line 1\nSSLError: remote\n"
+                    .into(),
+            killed: false,
+        };
+        assert!(parse_exec_output(remote).is_ok());
+
+        // Frame source or an earlier chained ConnectionError must not override the final exception.
+        for stderr in [
+            "│ 729 │ raise ConnectionError(e) │\n╰───╯\nValueError: bad\n",
+            "╰───╯\nConnectionError: first\n╰───╯\nReadTimeout: second\n",
+        ] {
+            assert_eq!(classify_failure(&out(1, "", stderr)).kind, ErrorKind::Other);
         }
     }
 }

@@ -48,6 +48,10 @@ pub const MAX_ATTEMPTS_CAP: u32 = 8;
 
 pub const WATCHDOG_ATTEMPTS: u32 = 3;
 
+/// Maximum consecutive transient `colab sessions` failures tolerated before a
+/// retry attempt gives up.
+const LISTING_ATTEMPTS: u32 = 3;
+
 /// How long provisioning waits after killing `colab new` before it checks the
 /// account a second time for a VM that request allocated anyway. An answered
 /// request takes about 3 s; the CLI itself waits 10 s before re-checking a
@@ -559,10 +563,37 @@ fn run(
     };
 
     let mut attempt = 1;
+    let mut listing_failures = 0;
     loop {
         cancel.check()?;
         if !listed {
-            let list = ops.sessions(cancel)?;
+            let list = match ops.sessions(cancel) {
+                Ok(list) => {
+                    listing_failures = 0;
+                    list
+                }
+                Err(e) => {
+                    if e.kind == ErrorKind::Cancelled || aborts_immediately(e.kind) {
+                        return Err(e);
+                    }
+                    listing_failures += 1;
+                    let wait_exceeded = matches!(
+                        (&refused_by, waiting),
+                        (Some(_), Some((since, _)))
+                            if clock
+                                .now()
+                                .duration_since(since)
+                                .unwrap_or_default()
+                                .saturating_add(spec.retry_delay)
+                                >= spec.max_wait
+                    );
+                    if listing_failures >= LISTING_ATTEMPTS || wait_exceeded {
+                        return Err(e);
+                    }
+                    clock.sleep(spec.retry_delay, cancel)?;
+                    continue;
+                }
+            };
             if list.iter().any(|s| s.name.as_deref() == Some(name)) {
                 // Another start took the name meanwhile (this one's own runtime is released
                 // and confirmed gone before it asks again): asking under it would overwrite
@@ -790,6 +821,8 @@ mod tests {
         taken_on_listing: Option<usize>,
         /// Every `sessions` call moves this clock on by this much.
         slow_listing: Option<(ManualClock, Duration)>,
+        /// Optional scripted results for `sessions` calls (`None` means `Ok(live)`).
+        listing_errors: RefCell<VecDeque<Option<ErrorKind>>>,
         gate: AllocationGate,
     }
 
@@ -822,6 +855,9 @@ mod tests {
             }
             if let Some((clock, takes)) = &self.slow_listing {
                 clock.advance(*takes);
+            }
+            if let Some(Some(kind)) = self.listing_errors.borrow_mut().pop_front() {
+                return Err(Error::new(kind));
             }
             Ok(self.live.borrow().clone())
         }
@@ -1850,5 +1886,66 @@ mod tests {
         assert!(s.validate().is_err());
         s.max_attempts = 99;
         assert_eq!(s.attempts(), MAX_ATTEMPTS_CAP);
+    }
+
+    #[test]
+    fn listing_failures_while_waiting_retry_transient_and_abort_otherwise() {
+        let run_case = |creates: Vec<std::result::Result<u32, ErrorKind>>,
+                        listings: Vec<Option<ErrorKind>>,
+                        max_wait_s: u64| {
+            let f = Fake {
+                creates: RefCell::new(VecDeque::from(creates)),
+                listing_errors: RefCell::new(VecDeque::from(listings)),
+                ..Default::default()
+            };
+            let mut s = spec(None, 1, OnExhausted::StopAndFail);
+            s.max_wait = Duration::from_secs(max_wait_s);
+            s.retry_delay = Duration::from_secs(20);
+            let (r, _, _) = run_fake(&f, &s, &CancelToken::new());
+            (r, f.log.into_inner())
+        };
+
+        // Single transient listing error retries and still allocates the GPU.
+        let (r, log) = run_case(
+            vec![Err(ErrorKind::AcceleratorUnavailable), Ok(40_960)],
+            vec![None, Some(ErrorKind::Http), None],
+            300,
+        );
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(log.iter().filter(|l| *l == "create").count(), 2);
+
+        // Persistent transient errors, fatal errors, or no retry time left within max_wait
+        // all abort with the listing error itself.
+        for (listings, max_wait_s, want, want_sessions) in [
+            (
+                vec![
+                    None,
+                    Some(ErrorKind::Http),
+                    Some(ErrorKind::Http),
+                    Some(ErrorKind::Http),
+                ],
+                600,
+                ErrorKind::Http,
+                4,
+            ),
+            (
+                vec![None, Some(ErrorKind::AuthRequired)],
+                600,
+                ErrorKind::AuthRequired,
+                2,
+            ),
+            (vec![None, Some(ErrorKind::Http)], 30, ErrorKind::Http, 2),
+        ] {
+            let (r, log) = run_case(
+                vec![Err(ErrorKind::AcceleratorUnavailable)],
+                listings,
+                max_wait_s,
+            );
+            assert!(r.unwrap_err().is(want));
+            assert_eq!(
+                log.iter().filter(|l| *l == "sessions").count(),
+                want_sessions
+            );
+        }
     }
 }
