@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.8.1](https://github.com/scarletkc/colab-playground/compare/v0.8.0...v0.8.1) (2026-12-12)
+
+
+### Fixed
+
+* **app:** stop the account switch dialog from promising an auto-stop that was cancelled ([#95](https://github.com/scarletkc/colab-playground/issues/95)) ([374b9ad](https://github.com/scarletkc/colab-playground/commit/374b9adcfce086ab82213f2e9090df8154c3b5d1)), closes [#94](https://github.com/scarletkc/colab-playground/issues/94)
+* **core:** keep waiting for a GPU after a transient network error and report CLI network failures clearly ([#179](https://github.com/scarletkc/colab-playground/issues/179)) ([fbb0032](https://github.com/scarletkc/colab-playground/commit/fbb0032955ad3ba5fe1ae4526f33037b355631e3))
+* **core:** measure a hardware's burn rate only once Colab's rate has settled ([#97](https://github.com/scarletkc/colab-playground/issues/97)) ([a769779](https://github.com/scarletkc/colab-playground/commit/a769779d90accffebab9d67c034f01ce3ec2dba2)), closes [#96](https://github.com/scarletkc/colab-playground/issues/96)
+
 ## [0.8.0](https://github.com/scarletkc/colab-playground/compare/v0.7.0...v0.8.0) (2026-12-09)
 
 
