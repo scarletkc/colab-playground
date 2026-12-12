@@ -48,8 +48,8 @@ pub const MAX_ATTEMPTS_CAP: u32 = 8;
 
 pub const WATCHDOG_ATTEMPTS: u32 = 3;
 
-/// Maximum consecutive transient `colab sessions` failures tolerated before a
-/// retry attempt gives up.
+/// How many times at most the account is listed before the next request: a
+/// start gives up with the listing's error once that many fail in a row.
 const LISTING_ATTEMPTS: u32 = 3;
 
 /// How long provisioning waits after killing `colab new` before it checks the
