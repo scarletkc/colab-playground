@@ -2,7 +2,8 @@
 //! already does: each acts like the button it stands for, and does nothing where that button is
 //! out of reach. While a dialog is open the window behind it takes no clicks, so it takes no
 //! shortcut either; zooming is the exception, as it changes how everything is drawn, the dialog
-//! included.
+//! included. A page command from the menu bar still brings back a window closed into the menu
+//! bar, showing the dialog where it was left.
 
 use gpui::Context;
 
