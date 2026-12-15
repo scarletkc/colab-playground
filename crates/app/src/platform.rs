@@ -45,6 +45,10 @@ pub struct TitleBarLayout {
     /// The app mark and name at the strip's start. Not on macOS: the traffic lights sit there
     /// and the menu bar names the app, as in other Mac apps.
     pub mark: bool,
+    /// Whether the strip keeps its unzoomed height at any interface size. On macOS the system
+    /// places the traffic lights once, from the unzoomed height, so a strip that zoomed would
+    /// leave them off its middle.
+    pub fixed_height: bool,
     /// Whether the strip moves the window (and maximises on double-click).
     pub draggable: bool,
 }
@@ -63,21 +67,25 @@ impl Chrome {
             Chrome::Windows => TitleBarLayout {
                 controls: Some(Platform::Windows),
                 mark: true,
+                fixed_height: false,
                 draggable: true,
             },
             Chrome::Mac => TitleBarLayout {
                 controls: None,
                 mark: false,
+                fixed_height: true,
                 draggable: true,
             },
             Chrome::LinuxClient => TitleBarLayout {
                 controls: Some(Platform::Linux),
                 mark: true,
+                fixed_height: false,
                 draggable: true,
             },
             Chrome::LinuxServer => TitleBarLayout {
                 controls: None,
                 mark: true,
+                fixed_height: false,
                 draggable: false,
             },
         }

@@ -10,7 +10,7 @@
 //! The Edit menu lists the text fields' own commands (Ely's), so it acts on the field that has
 //! focus and is greyed out when none has; the fields bind their keys themselves.
 
-use ely_gpui_component::forms::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+use ely_gpui_component::forms::{Copy as CopyText, Cut, Paste, Redo, SelectAll, Undo};
 use gpui::{App, Context, Entity, KeyBinding, Menu, MenuItem, OsAction};
 
 use crate::{
@@ -132,7 +132,7 @@ pub fn menus(cx: &App) -> Vec<Menu> {
             edit(keys::MENU_REDO, Box::new(Redo), OsAction::Redo),
             MenuItem::separator(),
             edit(keys::MENU_CUT, Box::new(Cut), OsAction::Cut),
-            edit(keys::MENU_COPY, Box::new(Copy), OsAction::Copy),
+            edit(keys::MENU_COPY, Box::new(CopyText), OsAction::Copy),
             edit(keys::MENU_PASTE, Box::new(Paste), OsAction::Paste),
             edit(
                 keys::MENU_SELECT_ALL,

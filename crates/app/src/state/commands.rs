@@ -15,10 +15,12 @@ impl AppState {
         self.dialog().is_some() || self.overlay().is_some()
     }
 
-    /// Shows `route`, as its sidebar entry does.
+    /// Shows `route`, as its sidebar entry does. From the macOS menu bar this works with the
+    /// window closed into the menu bar too, and opens it again.
     pub fn show_page(&mut self, route: Route, cx: &mut Context<Self>) {
         if !self.dialog_open() {
             self.navigate(route, cx);
+            self.show_window(cx);
         }
     }
 
@@ -33,28 +35,35 @@ impl AppState {
         if self.cli_installed() && self.has_saved_accounts() {
             self.open_new_session(cx);
         }
+        self.show_window(cx);
     }
 
-    /// Loads again what the shown page lists, as its refresh button does. Settings lists nothing
-    /// that changes on its own.
+    /// Loads again what the shown page lists, as its refresh button does, and only where that
+    /// button shows and is live. Plugins reads its folder again, as each failed plugin's Check
+    /// again does, so a plugin copied in by hand shows up. Settings lists nothing that changes on
+    /// its own.
     pub fn refresh_page(&mut self, cx: &mut Context<Self>) {
         if self.dialog_open() {
             return;
         }
-        match self.route() {
+        let usage_shown = match self.route() {
             Route::Sessions => {
                 if self.cli_installed() && self.has_saved_accounts() && !self.is_busy(Op::Runtimes)
                 {
                     self.after_runtime_change(cx);
                 }
+                return;
             }
-            Route::Overview | Route::Accounts => {
-                if !self.is_busy(Op::Usage) {
-                    self.refresh_usage(true, cx);
-                }
+            Route::Overview => self.backend_error().is_none() && self.checklist().complete(),
+            Route::Accounts => self.has_saved_accounts(),
+            Route::Plugins => {
+                self.refresh_plugins(cx);
+                return;
             }
-            Route::Plugins => self.refresh_plugins(cx),
-            Route::Settings => {}
+            Route::Settings => return,
+        };
+        if usage_shown && !self.is_busy(Op::Usage) {
+            self.refresh_usage(true, cx);
         }
     }
 

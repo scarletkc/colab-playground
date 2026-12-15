@@ -247,8 +247,8 @@ with Edit (undo, cut, copy, paste and select all in the text field you are typin
 | Cmd/Ctrl+0 | Sets them back to their normal size |
 | Cmd+W, Cmd+M, Cmd+H, Cmd+Q | Close, minimise, hide, quit (macOS) |
 
-While a dialog is open, only the size keys work. The size is kept between starts, and Settings →
-General → **Interface size** changes it too.
+While a dialog is open, the page, Settings, new-session and refresh keys do nothing. The size is
+kept between starts, and Settings → General → **Interface size** changes it too.
 
 ## Working with several accounts
 
