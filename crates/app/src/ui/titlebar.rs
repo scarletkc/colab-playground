@@ -96,12 +96,17 @@ pub fn render(chrome: Chrome, window: &mut Window, cx: &mut App) -> AnyElement {
     });
     // No ground of its own: it shows the root's (or, client-drawn on Linux, the rounded pane's
     // of Ely's `ResizeBorder`), so it cannot differ from the sidebar and page.
+    let height: gpui::Length = if layout.fixed_height {
+        theme.titlebar_height().to_pixels(theme.base_rem()).into()
+    } else {
+        theme.titlebar_height().into()
+    };
     strip
         .debug_selector(|| TITLE_BAR_SELECTOR.into())
         .flex()
         .flex_none()
         .w_full()
-        .h(theme.titlebar_height())
+        .h(height)
         .child(brand)
         .child(div().flex_1().h_full())
         .children(controls)

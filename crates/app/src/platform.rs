@@ -45,6 +45,10 @@ pub struct TitleBarLayout {
     /// The app mark and name at the strip's start. Not on macOS: the traffic lights sit there
     /// and the menu bar names the app, as in other Mac apps.
     pub mark: bool,
+    /// Whether the strip keeps its unzoomed height at any interface size. On macOS the system
+    /// places the traffic lights once, from the unzoomed height, so a strip that zoomed would
+    /// leave them off its middle.
+    pub fixed_height: bool,
     /// Whether the strip moves the window (and maximises on double-click).
     pub draggable: bool,
 }
@@ -63,21 +67,25 @@ impl Chrome {
             Chrome::Windows => TitleBarLayout {
                 controls: Some(Platform::Windows),
                 mark: true,
+                fixed_height: false,
                 draggable: true,
             },
             Chrome::Mac => TitleBarLayout {
                 controls: None,
                 mark: false,
+                fixed_height: true,
                 draggable: true,
             },
             Chrome::LinuxClient => TitleBarLayout {
                 controls: Some(Platform::Linux),
                 mark: true,
+                fixed_height: false,
                 draggable: true,
             },
             Chrome::LinuxServer => TitleBarLayout {
                 controls: None,
                 mark: true,
+                fixed_height: false,
                 draggable: false,
             },
         }
@@ -392,6 +400,50 @@ pub fn font_fallbacks(language: Language, installed: &[String]) -> Option<FontFa
     Some(FontFallbacks::from_fonts(chosen))
 }
 
+/// A shortcut spelled with the platform's command key: Cmd on macOS, Ctrl elsewhere. gpui's
+/// `secondary-` means the same but only parses where the OS is passed in, which `KeyBinding::new`
+/// does not do.
+macro_rules! command_key {
+    ($rest:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $rest)
+        } else {
+            concat!("ctrl-", $rest)
+        }
+    };
+}
+pub(crate) use command_key;
+
+/// Puts the menu bar up with the shortcuts only its items offer (closing, minimising and hiding
+/// the window, quitting). Only macOS has an app menu bar: gpui builds it from `set_menus` alone,
+/// and without it Cmd+Q does nothing. Windows and Linux keep no menu bar; they quit from the
+/// tray icon's menu or by closing the window, which the close check covers.
+pub fn install_menu_bar(
+    menus: impl FnOnce(&App) -> Vec<gpui::Menu>,
+    bindings: Vec<gpui::KeyBinding>,
+    cx: &mut App,
+) {
+    #[cfg(target_os = "macos")]
+    {
+        cx.bind_keys(bindings);
+        let menus = menus(cx);
+        cx.set_menus(menus);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (menus, bindings, cx);
+}
+
+/// Shows the menu bar again in the language now shown (macOS only, as above).
+pub fn refresh_menu_bar(menus: impl FnOnce(&App) -> Vec<gpui::Menu>, cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    {
+        let menus = menus(cx);
+        cx.set_menus(menus);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (menus, cx);
+}
+
 #[cfg(test)]
 mod tests {
     use ely_gpui_component::theme::Platform;
@@ -480,38 +532,4 @@ mod tests {
         let fallbacks = font_fallbacks(Language::ZhTw, &installed).expect("one is installed");
         assert_eq!(fallbacks.fallback_list(), [(*last).to_owned()]);
     }
-}
-
-gpui::actions!(colab_playground, [Quit]);
-
-/// The app menu: the app's name with Quit. Built on every OS (so tests check it), installed
-/// only on macOS by [`install_quit`].
-pub fn app_menus(cx: &App) -> Vec<gpui::Menu> {
-    vec![gpui::Menu {
-        name: crate::i18n::tr(cx, crate::i18n::keys::APP_NAME),
-        items: vec![gpui::MenuItem::action(
-            crate::i18n::tr(cx, crate::i18n::keys::MENU_QUIT),
-            Quit,
-        )],
-        disabled: false,
-    }]
-}
-
-/// Cmd+Q for [`Quit`] (installed on macOS only; built everywhere so tests check it).
-pub fn quit_bindings() -> Vec<gpui::KeyBinding> {
-    vec![gpui::KeyBinding::new("cmd-q", Quit, None)]
-}
-
-/// macOS has no Cmd+Q without an app menu (gpui builds the menu bar only from `set_menus`),
-/// so bind it and install the minimal menu there. Windows and Linux quit from the tray icon's
-/// menu or by closing the window, which the close check covers.
-pub fn install_quit(cx: &mut App) {
-    #[cfg(target_os = "macos")]
-    {
-        cx.bind_keys(quit_bindings());
-        let menus = app_menus(cx);
-        cx.set_menus(menus);
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = cx;
 }

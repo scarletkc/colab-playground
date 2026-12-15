@@ -126,6 +126,14 @@ impl AppState {
         std::mem::take(&mut self.window.show_requested)
     }
 
+    /// A command asked for a page or a form: a closed window opens again to show it.
+    pub(super) fn show_window(&mut self, cx: &mut Context<Self>) {
+        if self.window.hidden.is_some() {
+            self.window.show_requested = true;
+            cx.notify();
+        }
+    }
+
     /// The quit prompt is open: a closed window opens again to show it.
     pub(super) fn show_quit_prompt(&mut self, cx: &mut Context<Self>) {
         if self.window.hidden.is_some() && matches!(self.overlay, Some(Overlay::Quit(_))) {
