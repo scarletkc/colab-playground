@@ -16,11 +16,12 @@ impl AppState {
     }
 
     /// Shows `route`, as its sidebar entry does. From the macOS menu bar this works with the
-    /// window closed into the menu bar too, and opens it again.
+    /// window closed into the menu bar too: it opens again, and if a dialog was open there, it
+    /// shows the dialog, which still holds the page where it was.
     pub fn show_page(&mut self, route: Route, cx: &mut Context<Self>) {
+        self.show_window(cx);
         if !self.dialog_open() {
             self.navigate(route, cx);
-            self.show_window(cx);
         }
     }
 
@@ -28,6 +29,7 @@ impl AppState {
     /// is saved, the page shows what to set up first instead, as its disabled New session button
     /// does.
     pub fn new_session_from_shortcut(&mut self, cx: &mut Context<Self>) {
+        self.show_window(cx);
         if self.dialog_open() {
             return;
         }
@@ -35,7 +37,6 @@ impl AppState {
         if self.cli_installed() && self.has_saved_accounts() {
             self.open_new_session(cx);
         }
-        self.show_window(cx);
     }
 
     /// Loads again what the shown page lists, as its refresh button does, and only where that

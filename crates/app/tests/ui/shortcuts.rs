@@ -240,3 +240,28 @@ fn a_page_command_opens_the_window_closed_into_the_tray(cx: &mut TestAppContext)
     assert_eq!(route, Route::Settings);
     assert!(asked, "the window opens again to show it");
 }
+
+#[gpui::test]
+fn a_page_command_opens_the_closed_window_to_its_dialog(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.update(|state, cx| state.set_tray_status(TrayStatus::Shown, cx));
+    run(&mut app, menu::NewSession);
+    assert!(app.cx.simulate_close());
+    app.settle();
+    assert!(app.read(|state, _| state.window_hidden()));
+    let state = app.state.clone();
+    app.cx
+        .cx
+        .update(|cx| cx.dispatch_action(&menu::OpenSettings));
+    let (route, form_open, asked) = app.cx.cx.update(|cx| {
+        let state = state.read(cx);
+        (
+            state.route(),
+            matches!(state.overlay(), Some(Overlay::NewSession)),
+            state.has_show_request(),
+        )
+    });
+    assert!(asked, "the window opens again");
+    assert!(form_open, "showing the form that was open");
+    assert_eq!(route, Route::Sessions, "which still holds the page");
+}
