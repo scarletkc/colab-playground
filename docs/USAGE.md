@@ -221,7 +221,8 @@ Runtimes keep billing as they would with the window open. The icon's menu opens 
 as you left it, and so does starting the app again or, on macOS, clicking its Dock icon; on Windows
 a left click on the icon opens it too. Only a secret you were typing has to be typed again.
 
-- **To quit**, choose **Quit Colab Playground** in the icon's menu (or press Cmd+Q on macOS).
+- **To quit**, choose **Quit Colab Playground** in the icon's menu (or press Cmd+Q on macOS, or
+  choose it in the app menu).
   While runtimes bill, the window opens and asks first.
 - **To quit by closing the window** instead, turn off Settings → General → **Keep running in the
   tray** (**Keep running in the menu bar** on macOS). Closing then quits, asking first while
@@ -230,6 +231,24 @@ a left click on the icon opens it too. Only a secret you were typing has to be t
   other desktops have one; GNOME needs the AppIndicator extension, which Ubuntu ships. Without
   one, closing the window quits, and the setting says so. Once a tray is there, turn the setting
   off and on again.
+
+## Keyboard shortcuts
+
+These use Cmd on macOS and Ctrl on Windows and Linux. On macOS the menu bar lists them too, along
+with Edit (undo, cut, copy, paste and select all in the text field you are typing in) and Window.
+
+| Keys | Does |
+| --- | --- |
+| Cmd/Ctrl+1 to 5 | Opens Overview, Sessions, Plugins, Accounts or Settings |
+| Cmd/Ctrl+, | Opens Settings |
+| Cmd/Ctrl+N | Opens the new-session form |
+| Cmd/Ctrl+R | Loads the shown page's list again |
+| Cmd/Ctrl+= and Cmd/Ctrl+- | Makes text and controls larger or smaller |
+| Cmd/Ctrl+0 | Sets them back to their normal size |
+| Cmd+W, Cmd+M, Cmd+H, Cmd+Q | Close, minimise, hide, quit (macOS) |
+
+While a dialog is open, only the size keys work. The size is kept between starts, and Settings →
+General → **Interface size** changes it too.
 
 ## Working with several accounts
 

@@ -28,6 +28,7 @@ pub mod control;
 pub mod errors;
 pub mod format;
 pub mod i18n;
+pub mod menu;
 pub mod platform;
 pub mod route;
 pub mod settings;
