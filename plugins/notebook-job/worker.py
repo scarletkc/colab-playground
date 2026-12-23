@@ -72,9 +72,16 @@ def shorten(text, limit):
 
 def write_atomic(path, data):
     tmp = path + ".tmp"
-    with open(tmp, "wb") as fh:
-        fh.write(data)
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def status(state, stage=None, message="", progress=None, outputs=None):
@@ -395,10 +402,14 @@ def save_html(nb, path):
     try:
         from nbconvert import HTMLExporter
         body, _ = HTMLExporter().from_notebook_node(nb)
+        write_atomic(path, redact(body).encode("utf-8"))
     except Exception as exc:  # noqa: BLE001
         print("no HTML copy of the notebook: %s: %s" % (type(exc).__name__, exc), flush=True)
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
         return False
-    write_atomic(path, redact(body).encode("utf-8"))
     return True
 
 
@@ -668,6 +679,64 @@ def self_test():
 
     SECRETS.append("hf_secret")
     check("shorten redacts before cut", shorten("raised for hf_secret", 16), "raised for ***")
+
+    import tempfile
+    import types
+
+    with tempfile.TemporaryDirectory() as td:
+        target = os.path.join(td, "target.txt")
+        write_atomic(target, b"old")
+        try:
+            write_atomic(target, None)
+            failures.append("write_atomic write error")
+            print("FAIL write_atomic write error: no TypeError")
+        except TypeError:
+            pass
+        with open(target, "rb") as fh:
+            check("write_atomic keeps target on write error", fh.read(), b"old")
+        check("write_atomic cleans .tmp on write error", os.path.exists(target + ".tmp"), False)
+
+        blocker = os.path.join(td, "dir_blocker")
+        os.makedirs(blocker)
+        try:
+            write_atomic(blocker, b"x")
+            failures.append("write_atomic dir error")
+            print("FAIL write_atomic dir error: no OSError")
+        except OSError:
+            pass
+        check("write_atomic cleans .tmp on replace error", os.path.exists(blocker + ".tmp"), False)
+
+        html_path = os.path.join(td, "run.html")
+        fake_nbconvert = types.ModuleType("nbconvert")
+
+        class _FakeExporter:
+            def from_notebook_node(self, _nb):
+                return "<p>hf_secret</p>", {}
+
+        fake_nbconvert.HTMLExporter = _FakeExporter
+        prev_nbconvert = sys.modules.get("nbconvert")
+        sys.modules["nbconvert"] = fake_nbconvert
+        try:
+            check("save_html success", save_html({}, html_path), True)
+            with open(html_path, "rb") as fh:
+                check("save_html redacts", fh.read(), b"<p>***</p>")
+            def _fail_write(_p, _d):
+                raise OSError("disk full")
+
+            orig_write_atomic = globals()["write_atomic"]
+            globals()["write_atomic"] = _fail_write
+            try:
+                check("save_html write failure returns False", save_html({}, html_path), False)
+                check("save_html removes stale html", os.path.exists(html_path), False)
+                check("save_html failure without prior html", save_html({}, html_path), False)
+            finally:
+                globals()["write_atomic"] = orig_write_atomic
+        finally:
+            if prev_nbconvert is None:
+                sys.modules.pop("nbconvert", None)
+            else:
+                sys.modules["nbconvert"] = prev_nbconvert
+
     SECRETS.pop()
     print("%d checks failed" % len(failures) if failures else "OK")
     return 1 if failures else 0
