@@ -1,7 +1,7 @@
 //! Python snippets executed on the VM with `colab exec`.
 //!
 //! Each snippet prints one `__CPG_RESULT__ <json>` line. Values reach the
-//! snippets through `--env` (quoted by the CLI); only base64 text and crate
+//! snippets through the environment that `Cli::exec` sets; only base64 text and crate
 //! constants are interpolated into code. Snippets pop their `CPG_*` and
 //! `PLUGIN_*` variables from the kernel environment so that inputs (secrets in
 //! particular) do not linger in the long-lived kernel process.

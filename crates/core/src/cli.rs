@@ -8,6 +8,9 @@
 
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
+
 use crate::clock::CancelToken;
 use crate::error::{Error, ErrorKind, Result};
 use crate::host::{
@@ -21,7 +24,7 @@ use crate::usage::Usage;
 pub const RESULT_MARKER: &str = "__CPG_RESULT__ ";
 
 /// First line of every `colab exec` payload. If the CLI unexpectedly starts
-/// its OAuth prompt, `input()` consumes this harmless line instead of code.
+/// its OAuth prompt, `input()` consumes this harmless line instead of code or a value.
 pub const EXEC_PREAMBLE: &str = "# colab-playground\n";
 
 /// The CLI prints this on stderr right before reading an authorisation code.
@@ -43,11 +46,9 @@ pub enum CliCommand {
         /// Request the high-RAM shape (ignored where unsupported).
         high_mem: bool,
     },
-    /// `colab exec -s NAME --timeout S [--env K=V]...` (code on stdin).
+    /// `colab exec -s NAME --timeout S` (code on stdin).
     Exec {
         name: String,
-        /// Environment for the remote kernel.
-        env: Vec<(String, String)>,
         /// Idle timeout in seconds (0 = none).
         timeout_secs: u32,
     },
@@ -86,11 +87,7 @@ pub fn build_argv(state_file: Option<&HostPath>, cmd: &CliCommand) -> Result<Vec
                 argv.push("--high-mem".into());
             }
         }
-        CliCommand::Exec {
-            name,
-            env,
-            timeout_secs,
-        } => {
+        CliCommand::Exec { name, timeout_secs } => {
             validate_session_name(name)?;
             argv.extend([
                 "exec".into(),
@@ -99,19 +96,6 @@ pub fn build_argv(state_file: Option<&HostPath>, cmd: &CliCommand) -> Result<Vec
                 "--timeout".into(),
                 timeout_secs.to_string(),
             ]);
-            for (k, v) in env {
-                if !is_env_key(k) {
-                    return Err(Error::invalid(
-                        "env",
-                        format!("invalid environment key {k:?}"),
-                    ));
-                }
-                if v.contains('\0') {
-                    return Err(Error::invalid("env", format!("NUL byte in value of {k}")));
-                }
-                argv.push("--env".into());
-                argv.push(format!("{k}={v}"));
-            }
         }
         CliCommand::Stop { name } => {
             validate_session_name(name)?;
@@ -119,6 +103,37 @@ pub fn build_argv(state_file: Option<&HostPath>, cmd: &CliCommand) -> Result<Vec
         }
     }
     Ok(argv)
+}
+
+/// How [`Cli::exec`] writes a value of the remote environment into the code it sends.
+pub fn encode_env_value(value: &str) -> String {
+    B64.encode(value)
+}
+
+/// Code that sets `env` in the remote kernel, to go before the code that reads it. The CLI's
+/// `--env` does the same, but takes the values as arguments, which other processes on the host
+/// can read.
+fn env_prelude(env: &[(String, String)]) -> Result<String> {
+    if env.is_empty() {
+        return Ok(String::new());
+    }
+    let mut code = String::from("import base64, os\n");
+    for (k, v) in env {
+        if !is_env_key(k) {
+            return Err(Error::invalid(
+                "env",
+                format!("invalid environment key {k:?}"),
+            ));
+        }
+        if v.contains('\0') {
+            return Err(Error::invalid("env", format!("NUL byte in value of {k}")));
+        }
+        let value = encode_env_value(v);
+        code.push_str(&format!(
+            "os.environ[\"{k}\"] = base64.b64decode(\"{value}\").decode()\n"
+        ));
+    }
+    Ok(code)
 }
 
 /// Parses `colab sessions` output. Lines that are not session lines (banners,
@@ -565,7 +580,8 @@ impl Cli {
         }
     }
 
-    /// `colab exec` with `code` on stdin (prefixed by [`EXEC_PREAMBLE`]).
+    /// `colab exec` with `code` on stdin, after [`EXEC_PREAMBLE`] and what sets `env` in the
+    /// remote kernel, where it stays until the code removes it.
     ///
     /// Fails only for CLI-level problems (session gone, connection lost, idle
     /// timeout, auth); a Python exception in `code` returns `Ok` with the
@@ -581,10 +597,10 @@ impl Cli {
     ) -> Result<ExecOutput> {
         let cmd = CliCommand::Exec {
             name: name.to_owned(),
-            env: env.to_vec(),
             timeout_secs,
         };
-        let stdin = StdinMode::Bytes(format!("{EXEC_PREAMBLE}{code}").into_bytes());
+        let prelude = env_prelude(env)?;
+        let stdin = StdinMode::Bytes(format!("{EXEC_PREAMBLE}{prelude}{code}").into_bytes());
         let overall = Duration::from_secs(u64::from(timeout_secs.max(30)) * 4 + 120);
         let out = self.run(Some(state), &cmd, stdin, Some(overall), cancel, &mut |_| {})?;
         parse_exec_output(out)
@@ -767,35 +783,26 @@ mod tests {
             None,
             &CliCommand::Exec {
                 name: "s".into(),
-                env: vec![("PLUGIN_INPUT_REPO".into(), "a/b c".into())],
                 timeout_secs: 60,
             },
         )
         .unwrap();
-        assert_eq!(
-            argv,
-            [
-                "exec",
-                "-s",
-                "s",
-                "--timeout",
-                "60",
-                "--env",
-                "PLUGIN_INPUT_REPO=a/b c"
-            ]
-        );
+        assert_eq!(argv, ["exec", "-s", "s", "--timeout", "60"]);
         assert!(build_argv(None, &CliCommand::Stop { name: "a b".into() }).is_err());
-        assert!(
-            build_argv(
-                None,
-                &CliCommand::Exec {
-                    name: "s".into(),
-                    env: vec![("1A".into(), "x".into())],
-                    timeout_secs: 1
-                }
-            )
-            .is_err()
+    }
+
+    #[test]
+    fn env_prelude_validates_and_never_writes_a_value_as_code() {
+        let env = |k: &str, v: &str| vec![(k.to_owned(), v.to_owned())];
+        assert_eq!(env_prelude(&[]).unwrap(), "");
+        assert_eq!(
+            env_prelude(&env("PLUGIN_INPUT_REPO", "a/b\"\nc")).unwrap(),
+            "import base64, os\n\
+             os.environ[\"PLUGIN_INPUT_REPO\"] = base64.b64decode(\"YS9iIgpj\").decode()\n"
         );
+        assert!(env_prelude(&env("1A", "x")).is_err());
+        let error = env_prelude(&env("TOKEN", "hf_x\0y")).unwrap_err();
+        assert!(!error.to_string().contains("hf_x"), "{error}");
     }
 
     #[test]

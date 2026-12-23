@@ -28,8 +28,8 @@ A stopped runtime is wiped, and the guards stop runtimes on their own. A session
   runs, since Colab mounts Drive at any time on a connected runtime. Before building on the
   connection, see it work with the Google Drive check of the
   [real-mode checklist](TESTING.md#real-mode-checklist).
-- Tokens: the CLI already passes values to the VM with `colab exec --env KEY=VALUE` (in memory,
-  not on disk); that is how a Hugging Face token reaches a plugin. Colab's notebook "Secrets"
+- Tokens: a plugin run already passes values to the VM in memory, such as a Hugging Face token
+  ([PLUGINS.md](PLUGINS.md#security-model)). Colab's notebook "Secrets"
   (`google.colab.userdata`) are not exposed by the CLI.
 - v1 ships only the hook points: the watchdog's wind-down phase, `[[keep]]` and `needs` in the
   plugin manifest, secret slots in the keyring vault, and `StopOptions` on the stop path, where a
