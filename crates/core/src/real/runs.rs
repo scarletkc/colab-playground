@@ -11,7 +11,7 @@ use crate::drive;
 use crate::error::{Error, ErrorKind, Result};
 use crate::paths::HostPath;
 use crate::plugins::{contains_secret, redact, redact_json};
-use crate::sessions::RunRecord;
+use crate::sessions::{RunRecord, StopReason};
 use crate::vm::{self, RunState, RunStatus};
 
 use super::RealBackend;
@@ -225,6 +225,32 @@ impl RealBackend {
             }
         });
         let _ = st.ledger.save_changes();
+    }
+
+    /// Stops the runtime that was started for a run which ended with `error`. Returns what the
+    /// run is reported to end with: `error`, unless that runtime may still be billing.
+    pub(super) fn give_back(&self, target: &RuntimeRef, error: Error) -> Error {
+        let options = StopOptions {
+            reason: StopReason::Provision,
+        };
+        let Err(stop) = self.inner.stop(target, &options, &CancelToken::new()) else {
+            return error;
+        };
+        // A runtime that ended before this has no endpoint left to stop it by.
+        let ended = target
+            .name
+            .as_deref()
+            .is_some_and(|name| self.inner.st().ledger.live(&target.account, name).is_none());
+        if ended {
+            return error;
+        }
+        Error::new(ErrorKind::OrphanSuspected)
+            .with("name", target.name.as_deref().unwrap_or_default())
+            .with("endpoint", &target.endpoint)
+            .detail(format!(
+                "could not stop the runtime started for the run: {stop}; the run ended with: \
+                 {error}"
+            ))
     }
 
     /// Polls a started run until it is ready, fails, or is cancelled.

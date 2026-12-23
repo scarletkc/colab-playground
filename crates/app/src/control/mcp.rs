@@ -1223,9 +1223,9 @@ operation to end; still running after the wait is not a failure.",
 it got, stops code that run_code runs, or stops a plugin that run_plugin runs, with the runtime \
 started for it. Only these can be cancelled; a forward that is still coming up ends when \
 close_forward closes it. Without yes: true it cancels nothing and answers with a preview. With \
-yes: true it answers at once; follow it with get_operation: a start ends cancelled once nothing \
-it got is left billing, or failed with orphan_suspected if a runtime could not be given back. \
-That runtime may still bill: find it with list_runtimes and stop it with stop_runtime.",
+yes: true it answers at once; follow it with get_operation: a start or a plugin ends cancelled \
+once no runtime it got is left billing, or failed with orphan_suspected if one could not be given \
+back. That runtime may still bill: find it with list_runtimes and stop it with stop_runtime.",
         effect: Effect::Ends,
         params: &[ID_PARAM, YES_PARAM],
         build: |arguments| {

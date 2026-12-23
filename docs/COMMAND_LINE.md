@@ -81,7 +81,7 @@ running app and does nothing on its own: it never starts the app, signs in or ru
 | `auto_stop_changing` | That runtime's auto-stop is being extended, set or cancelled already. |
 | `extension_not_due` | `extend` named a runtime with more time left before its auto-stop than one extension adds; ask again once that much or less is left. Right after an extension it can come as a failed operation instead. |
 | `unnamed_runtime` | `forward` or `exec` named a runtime without a session name to reach it by, such as one opened in the browser. For `exec`, also one whose session name the app does not pass to the Colab CLI because the app would not have given it, such as one with a space that the CLI took before its account was added. |
-| `port_in_use` | Another forward of the app listens on that port of this computer. For `run-plugin`, on one the plugin would be reached at: close that forward, or give the input that sets the port another one. |
+| `port_in_use` | Another forward of the app listens on that port of this computer. For `run-plugin`, on one the plugin would be reached at, and no forward to the plugin's own port is open: close that forward, or give the input that sets the port another one. |
 | `already_forwarding` | That port of that runtime is being forwarded already. |
 | `no_such_forward`, `ambiguous_forward` | `close-forward` named a port that no forward listens on, or one that more than one forward is listed on (close those in the window). |
 | `already_closing` | That forward is being closed already. |
@@ -290,11 +290,14 @@ running app and does nothing on its own: it never starts the app, signs in or ru
   window), `log_file` (the file on the runtime with all of it) and `endpoints` (each with `id`,
   `kind`, `label`, `remote_port`, `url` and `forward`). It ends `succeeded` once the plugin is
   ready, and the plugin and its runtime then keep running, and billing, until the runtime stops.
-  The app forwards each endpoint to the same port of this computer as the plugin becomes ready;
-  `url` answers once its `forward` is `up`, a moment later. `forward` is `null` before that, and
-  when the forward was closed or could not be opened (`forward` tries again). The operation ends
-  `failed` with `plugin_run_failed` when the plugin reports a failure or ends too early, and with
-  the error of the start when no runtime could be had.
+  The app forwards each endpoint to the same port of this computer as the plugin becomes ready,
+  or uses the forward to it that is open already, on whichever port; `url` answers once its
+  `forward` is `up`, a moment later. `forward` is `null` before that, and when the forward was
+  closed or could not be opened (`forward` tries again). It is `null` for good once a later run
+  serves that port of the runtime, or a new runtime has its name. The operation ends
+  `failed` with `plugin_run_failed` when the plugin reports a failure or ends too early, with
+  the error of the start when no runtime could be had, and with `orphan_suspected` when the
+  runtime started for the plugin could not be stopped again and may still bill.
 - **`refresh`** fetches the usage of every saved account and lists their runtimes again, as the
   window's refresh does. While the app manages runtimes, the cost-guard round that comes with it
   stops any of them that crossed one of its limits, as the rounds the app runs on its own do;
@@ -351,7 +354,8 @@ running app and does nothing on its own: it never starts the app, signs in or ru
   a program that left the group, as a daemon does, keeps running), and the operation ends as
   `cancelled` with what the code wrote last in `output`. For a plugin, `cancel <id> --yes` does
   what Cancel on the Plugins page does: it stops the plugin's script, and a runtime started for it
-  as well, while one that was there keeps running.
+  as well, while one that was there keeps running. A runtime that could not be stopped ends this
+  operation as `failed` with `orphan_suspected` too.
   Only a start, code that runs or a plugin's run can be cancelled (`not_cancellable` for the
   others: a forward that is still coming up ends when `close-forward` closes it), and not once it
   has ended (`operation_ended`): a plugin that is ready ends with its runtime (`stop`). Nothing else cancels: a `ctl` that is stopped or killed while it waits

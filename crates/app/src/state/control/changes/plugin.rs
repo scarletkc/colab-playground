@@ -44,6 +44,8 @@ pub(super) struct Run {
     on: On,
     /// What it serves once it is ready.
     endpoints: Vec<ResolvedEndpoint>,
+    /// The ports of `endpoints` that it serves by now, as far as the app can tell.
+    serves: Vec<u16>,
     /// What there was to follow when its run ended. Until then the window has it.
     ended: Option<Box<Followed>>,
 }
@@ -130,7 +132,8 @@ struct EndpointAnswer<'a> {
     remote_port: u16,
     /// Where it answers on this computer while `forward` is up.
     url: String,
-    /// `null` until the plugin is ready and the forward is open, and once it is closed.
+    /// `null` until the plugin is ready and the forward is open, and once it is closed or leads
+    /// to what took the plugin's place.
     forward: Option<&'a TunnelInfo>,
 }
 
@@ -297,9 +300,10 @@ impl AppState {
                 ),
                 Wanted::Listed(runtime, _) => (Some(self.runtime_answer(runtime)), None),
             };
+            let on = Some((&account, session.as_str()));
             let served: Vec<EndpointAnswer<'_>> = endpoints
                 .iter()
-                .map(|endpoint| self.endpoint_answer(endpoint, None))
+                .map(|endpoint| self.endpoint_answer(endpoint, on, false))
                 .collect();
             return Ok(self.reply_preview(json!({
                 "plugin": { "id": &manifest.id, "name": self.plugin_name(&info) },
@@ -344,6 +348,7 @@ impl AppState {
                 label: label.clone(),
                 on,
                 endpoints,
+                serves: Vec::new(),
                 ended: None,
             }),
         );
@@ -442,8 +447,8 @@ impl AppState {
         )
     }
 
-    /// A run forwards what it serves to the same ports here. One that is taken would leave the
-    /// plugin running, and billing, out of reach.
+    /// A run forwards what it serves to the same ports here, unless a forward to it is open
+    /// already. A port that is taken would leave the plugin running, and billing, out of reach.
     fn endpoints_refusal(
         &self,
         manifest: &Manifest,
@@ -453,16 +458,12 @@ impl AppState {
     ) -> Result<(), Refusal> {
         for endpoint in endpoints {
             let port = endpoint.remote_port;
+            if self.forward_to(account, session, port).is_some() {
+                continue;
+            }
             let Some(taken) = self.forward_on(port) else {
                 continue;
             };
-            // Left open by an earlier run there, it serves this one.
-            if &taken.spec.account == account
-                && taken.spec.session == session
-                && taken.spec.remote_port == port
-            {
-                continue;
-            }
             let input = manifest
                 .endpoints
                 .iter()
@@ -495,13 +496,15 @@ impl AppState {
         }
     }
 
-    /// `served_on`: the account and session where the plugin serves it by now.
+    /// `on`: the account and session where the plugin serves it, or will. `ready`: it does by
+    /// now.
     fn endpoint_answer<'a>(
         &'a self,
         endpoint: &'a ResolvedEndpoint,
-        served_on: Option<(&AccountId, &str)>,
+        on: Option<(&AccountId, &str)>,
+        ready: bool,
     ) -> EndpointAnswer<'a> {
-        let forward = served_on
+        let forward = on
             .and_then(|(account, session)| self.forward_to(account, session, endpoint.remote_port));
         EndpointAnswer {
             id: &endpoint.id,
@@ -509,7 +512,7 @@ impl AppState {
             label: self.localized(&endpoint.label).unwrap_or(&endpoint.id),
             remote_port: endpoint.remote_port,
             url: endpoint_url(endpoint, forward),
-            forward,
+            forward: forward.filter(|_| ready),
         }
     }
 
@@ -526,11 +529,7 @@ impl AppState {
                 .map(Followed::of)
                 .unwrap_or_default(),
         };
-        let served_on = operation
-            .account
-            .as_ref()
-            .zip(run.on.session())
-            .filter(|_| operation.state == OperationState::Succeeded);
+        let on = operation.account.as_ref().zip(run.on.session());
         let (runtime, new_runtime) = match &run.on {
             On::New {
                 name,
@@ -557,8 +556,31 @@ impl AppState {
             endpoints: run
                 .endpoints
                 .iter()
-                .map(|endpoint| self.endpoint_answer(endpoint, served_on))
+                .map(|endpoint| {
+                    let ready = run.serves.contains(&endpoint.remote_port);
+                    let on = on.filter(|_| ready || operation.state == OperationState::Running);
+                    self.endpoint_answer(endpoint, on, ready)
+                })
                 .collect(),
+        }
+    }
+
+    /// Something else answers on `ports` of `session` by now, or on all of them (`None`) when
+    /// the runtime is a new one: the forwards there no longer lead to what earlier runs served.
+    pub(in crate::state) fn earlier_runs_replaced(
+        &mut self,
+        account: &AccountId,
+        session: &str,
+        ports: Option<&[u16]>,
+    ) {
+        for operation in &mut self.operations.list {
+            if operation.account.as_ref() == Some(account)
+                && let Kind::RunPlugin(run) = &mut operation.kind
+                && run.on.session() == Some(session)
+            {
+                run.serves
+                    .retain(|port| ports.is_some_and(|taken| !taken.contains(port)));
+            }
         }
     }
 
@@ -584,6 +606,9 @@ impl AppState {
         }) = self.operations.find_mut(&id)
         {
             run.ended = Some(Box::new(followed));
+            if result.is_ok() {
+                run.serves = run.endpoints.iter().map(|e| e.remote_port).collect();
+            }
         }
         self.operation_ended(&id, result.as_ref().map(|()| None));
     }

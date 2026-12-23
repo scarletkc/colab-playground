@@ -5,7 +5,7 @@
 //! asking before settling.
 
 use colab_playground::{
-    control::{Code, Command, ForwardArgs, RunPluginArgs, Secret},
+    control::{Code, Command, RunPluginArgs, Secret},
     i18n::{self, keys},
     route::Route,
     state::{PluginView, RunPhase},
@@ -22,7 +22,10 @@ use gpui::TestAppContext;
 use serde_json::{Value, json};
 
 use crate::{
-    control::{ALLOWED, CHANGES_ALLOWED, ask, cancel, data, followed, operation, refusal},
+    control::{
+        ALLOWED, CHANGES_ALLOWED, ask, cancel, close_forward, data, followed, forward, operation,
+        refusal, start, stop,
+    },
     support::{ConfigDir, Options, TestApp},
 };
 
@@ -298,6 +301,69 @@ fn a_plugin_runs_on_a_new_runtime_until_it_is_ready(cx: &mut TestAppContext) {
     assert_eq!(first["log"], log);
     assert_eq!(first["log_file"], file);
     assert_ne!(again["log_file"], first["log_file"]);
+    assert_eq!(
+        first["endpoints"][0]["forward"],
+        Value::Null,
+        "it leads to the second run by now"
+    );
+}
+
+#[gpui::test]
+fn a_forward_on_another_port_serves_the_run(cx: &mut TestAppContext) {
+    let mut app = TestApp::with(cx, options(CHANGES_ALLOWED, MockScenario::single()));
+    assert!(ask(&mut app, start(None, Some("chat"), true)).ok);
+    app.settle();
+    assert!(ask(&mut app, forward("chat", Some(8000), Some(9000), true)).ok);
+    app.settle();
+
+    let shown = preview(&mut app, on("chat", false));
+    assert_eq!(shown["endpoints"][0]["url"], "http://localhost:9000/v1");
+    assert_eq!(shown["endpoints"][0]["forward"], Value::Null);
+    let (_, id) = run(&mut app, on("chat", true));
+    app.settle();
+    let ready = now(&mut app, &id);
+    assert_eq!(ready["state"], "succeeded", "{ready}");
+    let endpoint = &ready["endpoints"][0];
+    assert_eq!(endpoint["url"], "http://localhost:9000/v1");
+    assert_eq!(endpoint["forward"]["state"]["state"], "up", "{endpoint}");
+    assert_eq!(app.read(|state, _| state.tunnels().count()), 1);
+
+    assert!(ask(&mut app, close_forward(9000, true)).ok);
+    app.settle();
+    let closed = now(&mut app, &id);
+    assert_eq!(closed["endpoints"][0]["forward"], Value::Null);
+}
+
+#[gpui::test]
+fn a_runtimes_name_is_not_taken_twice(cx: &mut TestAppContext) {
+    let mut app = TestApp::with(cx, options(CHANGES_ALLOWED, MockScenario::single()));
+    let named = |yes| RunPluginArgs {
+        name: Some("chat".into()),
+        ..llama(yes)
+    };
+    let (_, id) = run(&mut app, named(true));
+    app.settle();
+    assert_eq!(
+        now(&mut app, &id)["endpoints"][0]["forward"]["state"]["state"],
+        "up"
+    );
+    for yes in [false, true] {
+        assert_eq!(refused(&mut app, named(yes)), Code::InvalidRequest);
+        let again = ask(&mut app, start(None, Some("chat"), yes));
+        assert_eq!(refusal(again), Code::InvalidRequest);
+    }
+
+    // Free again once its runtime stopped. What the plugin served is not on the new one.
+    assert!(ask(&mut app, stop("chat", None, true)).ok);
+    app.settle();
+    assert!(ask(&mut app, start(None, Some("chat"), true)).ok);
+    app.settle();
+    assert!(ask(&mut app, forward("chat", Some(8000), None, true)).ok);
+    app.settle();
+    assert_eq!(app.read(|state, _| state.tunnels().count()), 1);
+    let ended = now(&mut app, &id);
+    assert_eq!(ended["state"], "succeeded");
+    assert_eq!(ended["endpoints"][0]["forward"], Value::Null, "{ended}");
 }
 
 #[gpui::test]
@@ -453,15 +519,7 @@ fn a_plugin_that_cannot_run_is_refused(cx: &mut TestAppContext) {
     );
 
     // Its port here is taken by a forward to another runtime.
-    let forward = Command::Forward(ForwardArgs {
-        runtime: "t4-91c2".into(),
-        account: None,
-        remote_port: Some(8000),
-        local_port: None,
-        health_path: None,
-        yes: true,
-    });
-    assert!(ask(&mut app, forward).ok);
+    assert!(ask(&mut app, forward("t4-91c2", Some(8000), None, true)).ok);
     app.settle();
     assert_eq!(refused(&mut app, on("a100-7f3a", true)), Code::PortInUse);
     let elsewhere = with_input(on("a100-7f3a", false), "port", "8001");

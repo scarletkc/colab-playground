@@ -538,6 +538,20 @@ impl AppState {
                 ),
             );
         }
+        let taken = self.runtimes().ready().is_some_and(|view| {
+            view.runtimes.iter().any(|runtime| {
+                runtime.on_active_account && runtime.id.name.as_deref() == Some(spec.name.as_str())
+            })
+        });
+        if taken {
+            return Refusal::err(
+                Code::InvalidRequest,
+                format!(
+                    "a runtime named {} is running already; give another --name",
+                    spec.name
+                ),
+            );
+        }
         Ok(())
     }
 

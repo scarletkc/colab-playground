@@ -724,13 +724,23 @@ impl AppState {
                 self.count_ready(cx);
             }
         }
+        if let Some(run) = &self.plugin_run
+            && let RunPhase::Ready(outcome) = &run.phase
+        {
+            let (account, session) = (outcome.account.clone(), outcome.session.clone());
+            let ports: Vec<u16> = outcome.endpoints.iter().map(|e| e.remote_port).collect();
+            let new_runtime = run.provisions;
+            self.earlier_runs_replaced(
+                &account,
+                &session,
+                (!new_runtime).then_some(ports.as_slice()),
+            );
+        }
         for spec in forwards {
-            // Left open by an earlier run on that runtime, it reaches this one too.
-            let open = self.forward_on(spec.local_port).is_some_and(|open| {
-                open.spec.account == spec.account
-                    && open.spec.session == spec.session
-                    && open.spec.remote_port == spec.remote_port
-            });
+            // One open already, whatever its port here, reaches this run too.
+            let open = self
+                .forward_to(&spec.account, &spec.session, spec.remote_port)
+                .is_some();
             if !open {
                 self.open_tunnel(spec, false, cx);
             }
