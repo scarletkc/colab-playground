@@ -46,6 +46,7 @@ DEFAULT_KNOBS = {
     "login_name": "bob",              # account minted by a successful login
     "good_code": "good-code",         # the only accepted authorisation code
     "plugin_fail_stage": None,        # plugin runs fail at this stage
+    "plugin_launch_fails": False,     # the launch cell raises; the traceback quotes the secrets' lines
     "plugin_stages": ["detect", "plan", "download", "server", "warmup"],
     "plugin_log_backlog": 0,          # lines a plugin run writes on top of the one read by each poll
     "plugin_log_skipped": 0,          # bytes the first poll of a plugin run reports as left out

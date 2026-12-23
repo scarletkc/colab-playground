@@ -2,9 +2,9 @@
 //!
 //! `assets/watchdog.py` runs detached on the VM and releases the runtime at its
 //! deadline (or when idle) even if the app is gone. These snippets are Python
-//! code sent with `colab exec`; numeric values travel through `--env` (the
-//! CLI quotes them), and the watchdog source is embedded as base64 so nothing
-//! user-controlled is interpolated into code.
+//! code sent with `colab exec`; numeric values travel through the environment
+//! that `Cli::exec` sets, and the watchdog source is embedded as base64 so
+//! nothing user-controlled is interpolated into code.
 //!
 //! Deadlines are sent as *relative* seconds and turned into an absolute time
 //! on the VM clock; the VM replies with its own `now` so the app can map the

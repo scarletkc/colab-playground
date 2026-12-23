@@ -178,12 +178,17 @@ when changing either.
   - values **persist in the kernel process** afterwards;
   - the CLI records every executed cell locally, prelude included, in
     `~/.config/colab-cli/history/<session>.jsonl`. That path is fixed and does
-    not follow `--config`.
+    not follow `--config`;
+  - values are arguments of the `colab` process, which every user of the host
+    can read in the process list while the call runs.
 
-  Colab Playground passes secrets this way: they travel in memory to the VM.
-  Immediately after such a call it redacts them from that history file (best
-  effort) and removes them from the kernel's environment. The app itself never
-  writes them anywhere. See the security notes in `docs/PLUGINS.md`.
+  Colab Playground therefore does not use `--env`. It puts lines that do the same
+  before the code itself, with the values in base64, and the CLI reads all of it
+  from standard input. The values still persist in the kernel and reach the
+  history file, so immediately after a call that carries secrets the app redacts
+  them from that file (best effort) and removes them from the kernel's
+  environment. The app itself never writes them anywhere. See the security notes
+  in `docs/PLUGINS.md`.
 - Long or flaky work must not run *inside* `exec`. Running a server with
   `%%bash` through `exec` ended in "RuntimeError: Connection was lost." with
   nothing started. Start work with `subprocess.Popen(..., start_new_session=True)`;

@@ -519,7 +519,7 @@ impl Manifest {
 /// Values for a run, after defaults and validation.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ResolvedInputs {
-    /// `PLUGIN_INPUT_*` pairs for `colab exec --env`.
+    /// `PLUGIN_INPUT_*` pairs for the script's environment.
     pub env: Vec<(String, String)>,
     /// Secret values to redact from logs.
     pub secrets: Vec<String>,

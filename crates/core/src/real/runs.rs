@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::accounts::AccountId;
 use crate::backend::*;
-use crate::cli::Cli;
+use crate::cli::{Cli, encode_env_value};
 use crate::clock::CancelToken;
 use crate::drive;
 use crate::error::{Error, ErrorKind, Result};
@@ -58,7 +58,7 @@ impl PollBackoff {
 impl RealBackend {
     /// Best effort: removes `secrets` from the CLI's history file for
     /// `session` (the CLI appends every executed cell there, including the
-    /// prelude built from `--env`). Never fails a run; callers only warn.
+    /// values [`Cli::exec`] sets first). Never fails a run; callers only warn.
     pub fn redact_cli_history(
         &self,
         session: &str,
@@ -192,11 +192,16 @@ impl RealBackend {
                 120,
                 cancel,
             )
-            .map_err(|e| Error {
-                detail: redact(&e.detail, secrets),
-                ..e
+            .map_err(|e| {
+                // An error may quote the code that was sent, which holds them encoded.
+                let encoded = secrets.iter().map(|s| encode_env_value(s));
+                let hidden: Vec<String> = secrets.iter().cloned().chain(encoded).collect();
+                Error {
+                    detail: redact(&e.detail, &hidden),
+                    ..e
+                }
             });
-        // The CLI recorded the cell (with its --env prelude) in its local
+        // The CLI recorded the cell (with the values it sets) in its local
         // history; scrub the secrets from it right away, success or not.
         self.scrub_history(session, secrets, events);
         launched?;
