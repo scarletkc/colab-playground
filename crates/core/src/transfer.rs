@@ -21,7 +21,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::cli::classify_failure;
 use crate::error::{Error, ErrorKind, Result};
-use crate::host::ScriptOutput;
+use crate::host::{ScriptOutput, share_like};
 use crate::vm::CODE_WORKDIR;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -328,11 +328,7 @@ impl Destination<'_> {
             .open(&growing)
             .map_err(|error| local_error(folder, &error))?;
         // Before anything is in it: a file only its owner may read stays that way throughout.
-        // Windows keeps no such thing in what the standard library calls permissions.
-        #[cfg(unix)]
-        if let Ok(replaced) = fs::metadata(path) {
-            let _ = file.set_permissions(replaced.permissions());
-        }
+        share_like(&file, path);
         downloads.unfinished().insert(growing.clone());
         Ok(Destination {
             downloads,

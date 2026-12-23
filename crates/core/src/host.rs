@@ -130,6 +130,20 @@ pub fn make_executable(_: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Lets the same people read and write `file` as the one at `like`, if there is one. Only unix
+/// keeps that in a file's permissions; elsewhere this does nothing.
+#[cfg(unix)]
+pub(crate) fn share_like(file: &std::fs::File, like: &std::path::Path) {
+    if let Ok(found) = std::fs::metadata(like) {
+        let _ = file.set_permissions(found.permissions());
+    }
+}
+
+/// Lets the same people read and write `file` as the one at `like`, if there is one. Only unix
+/// keeps that in a file's permissions; elsewhere this does nothing.
+#[cfg(not(unix))]
+pub(crate) fn share_like(_: &std::fs::File, _: &std::path::Path) {}
+
 /// The `bash -lc` string shared by every invocation; see the module docs.
 /// (`base64 -D` is the spelling of older macOS releases.)
 pub const BOOTSTRAP: &str = r#"eval "$(printf %s "$1" | { base64 -d 2>/dev/null || base64 -D; })""#;
