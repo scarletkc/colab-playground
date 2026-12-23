@@ -105,6 +105,10 @@ pub struct PluginRun {
     pub phase: RunPhase,
     /// Connecting the user's Google Drive, for a run that asked for it.
     pub drive: Option<DriveProgress>,
+    /// Its folder's name on the runtime, once its script runs.
+    pub(super) run_id: Option<String>,
+    /// The command-line operation that follows it.
+    pub(super) operation: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -145,6 +149,30 @@ impl RunLog {
     /// Oldest first.
     pub fn lines(&self) -> impl DoubleEndedIterator<Item = &str> {
         self.0.iter().map(String::as_str)
+    }
+
+    /// The newest lines that `most` bytes hold, as text; the end of the newest one when that
+    /// alone is longer.
+    pub(super) fn end(&self, most: usize) -> String {
+        let mut kept: Vec<&str> = Vec::new();
+        let mut left = most;
+        for line in self.lines().rev() {
+            // A line takes its line break too.
+            let size = line.len() + 1;
+            if size > left {
+                if kept.is_empty() {
+                    let mut cut = size - left;
+                    while !line.is_char_boundary(cut) {
+                        cut += 1;
+                    }
+                    kept.push(&line[cut..]);
+                }
+                break;
+            }
+            left -= size;
+            kept.push(line);
+        }
+        kept.iter().rev().flat_map(|line| [*line, "\n"]).collect()
     }
 }
 
@@ -455,7 +483,6 @@ impl AppState {
                 RunTarget::Provision(spec)
             }
         };
-        let provisions = matches!(target, RunTarget::Provision(_));
         let spec = PluginRunSpec {
             plugin: form.plugin.clone(),
             inputs,
@@ -463,12 +490,23 @@ impl AppState {
             stop_on_failure: form.stop_on_failure,
             drive: form.drive && AppState::wants_drive(&info),
         };
-        let plugin = form.plugin.clone();
         self.plugin_view = PluginView::Run;
+        self.begin_run(spec, None, cx);
+        true
+    }
+
+    /// Runs `spec` as the run the Plugins page shows, for the command-line operation
+    /// `operation` when there is one. The caller has checked that no plugin runs.
+    pub(super) fn begin_run(
+        &mut self,
+        spec: PluginRunSpec,
+        operation: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.stream_plugin_run(
             PluginRun {
-                plugin,
-                provisions,
+                plugin: spec.plugin.clone(),
+                provisions: matches!(spec.target, RunTarget::Provision(_)),
                 provision: ProvisionProgress::default(),
                 session: None,
                 account: None,
@@ -476,13 +514,14 @@ impl AppState {
                 log: RunLog::default(),
                 phase: RunPhase::Running,
                 drive: None,
+                run_id: None,
+                operation,
             },
             false,
             move |backend, events, cancel| backend.run_plugin(spec, events, cancel),
             cx,
         );
         cx.notify();
-        true
     }
 
     /// After a listing: when no run has been shown since the app started, the latest run it
@@ -545,6 +584,8 @@ impl AppState {
             phase: RunPhase::Running,
             // A Google Drive the run was given was connected before it started.
             drive: None,
+            run_id: Some(record.run_id),
+            operation: None,
         };
         self.stream_plugin_run(
             run,
@@ -616,7 +657,10 @@ impl AppState {
                     }
                 }
             }
-            PluginRunEvent::Launched { session, .. } => run.session = Some(session),
+            PluginRunEvent::Launched { session, run_id } => {
+                run.session = Some(session);
+                run.run_id = Some(run_id);
+            }
             PluginRunEvent::Status(status) => run.status = Some(status),
             PluginRunEvent::Log { lines } => run.log.extend(lines),
             PluginRunEvent::LogSkipped { path } => {
@@ -681,8 +725,17 @@ impl AppState {
             }
         }
         for spec in forwards {
-            self.open_tunnel(spec, false, cx);
+            // Left open by an earlier run on that runtime, it reaches this one too.
+            let open = self.forward_on(spec.local_port).is_some_and(|open| {
+                open.spec.account == spec.account
+                    && open.spec.session == spec.session
+                    && open.spec.remote_port == spec.remote_port
+            });
+            if !open {
+                self.open_tunnel(spec, false, cx);
+            }
         }
+        self.operation_run_ended();
         self.after_runtime_change(cx);
     }
 
@@ -788,4 +841,22 @@ fn missing_required(
                 && !matches!(inputs.get(&input.id), Some(InputValue::Number(_) | InputValue::Bool(_)))
         })
         .map(|input| input.id.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RunLog;
+
+    #[test]
+    fn the_end_of_a_log_is_its_newest_whole_lines() {
+        let mut log = RunLog::default();
+        assert_eq!(log.end(10), "");
+        log.extend(["one", "two", "three"].map(str::to_owned));
+        assert_eq!(log.end(100), "one\ntwo\nthree\n");
+        assert_eq!(log.end(10), "two\nthree\n", "line breaks count too");
+        assert_eq!(log.end(9), "three\n");
+        assert_eq!(log.end(4), "ree\n", "a longer line is cut at its start");
+        log.extend(["é".repeat(3)]);
+        assert_eq!(log.end(4), "é\n", "never inside a character");
+    }
 }

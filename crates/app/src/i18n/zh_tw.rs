@@ -115,7 +115,7 @@ pub(super) const MESSAGES: Messages = &[
     (SETTINGS_CONTROL_CHANGES_TITLE, "同時允許變更"),
     (
         SETTINGS_CONTROL_CHANGES_DESCRIPTION,
-        "開啟後，這些程式可以在目前帳號上啟動執行階段、延長或設定其自動停止時間、轉送其連接埠、在其上執行程式碼，停止任何已儲存帳號上的執行階段，重新整理用量，並在已儲存的帳號之間切換。它們執行的程式碼可以變更所在執行階段上的任何內容。執行階段在停止前會一直消耗運算單元。你的預設值和限制仍然適用，且只能在此視窗中變更。",
+        "開啟後，這些程式可以在目前帳號上啟動執行階段、延長或設定其自動停止時間、轉送其連接埠、在其上執行程式碼和外掛程式，停止任何已儲存帳號上的執行階段，重新整理用量，並在已儲存的帳號之間切換。它們執行的程式碼和外掛程式可以變更所在執行階段上的任何內容。執行階段在停止前會一直消耗運算單元。你的預設值和限制仍然適用，且只能在此視窗中變更。",
     ),
     (SETTINGS_CONTROL_PROGRAM_TITLE, "要執行的程式"),
     (
@@ -140,6 +140,14 @@ pub(super) const MESSAGES: Messages = &[
     (
         CTL_STOPPING_CODE_TOAST,
         "正在依命令列的要求停止 {name} 上執行的程式碼",
+    ),
+    (
+        CTL_RUNNING_PLUGIN_TOAST,
+        "正在依命令列的要求在 {name} 上執行外掛程式「{plugin}」",
+    ),
+    (
+        CTL_CANCELLING_PLUGIN_TOAST,
+        "正在依命令列的要求取消外掛程式「{plugin}」",
     ),
     (
         CTL_EXTENDING_TOAST,

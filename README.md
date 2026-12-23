@@ -62,10 +62,10 @@ so is running a notebook as a job.
   serves the executed notebook and the files the notebook saved, for you to open and download.
 - **Command line for scripts and AI agents.** Once you allow it in Settings,
   `colab-playground ctl` reads the accounts, runtimes and usage from the running app as JSON. With
-  a second permission it also starts, stops and extends runtimes, runs code on them, forwards their
-  ports, refreshes the usage and switches accounts there, and the window shows it as it happens
-  ([how](docs/COMMAND_LINE.md)). `colab-playground mcp` offers the same commands to agents that
-  speak MCP ([how](docs/COMMAND_LINE.md#control-from-an-mcp-client)).
+  a second permission it also starts, stops and extends runtimes, runs code and plugins on them,
+  forwards their ports, refreshes the usage and switches accounts there, and the window shows it as
+  it happens ([how](docs/COMMAND_LINE.md)). `colab-playground mcp` offers the same commands to
+  agents that speak MCP ([how](docs/COMMAND_LINE.md#control-from-an-mcp-client)).
 - **Languages and theme.** 简体中文, 繁體中文, 日本語, 한국어 and English; light, dark or follow the
   system.
 

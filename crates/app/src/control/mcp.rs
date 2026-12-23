@@ -8,7 +8,7 @@
 //! versions agree on a version with `initialize` first, modern ones name it on every request.
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     ffi::OsString,
     io::{self, BufRead, Write},
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
@@ -17,11 +17,11 @@ use std::{
 };
 
 use colab_playground_core::backend::{BackendKind as Flavor, CodeLanguage};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Number, Value, json};
 
 use super::{
     CancelArgs, CloseForwardArgs, Code, Command, ExecArgs, ForwardArgs, OperationArgs, RefreshArgs,
-    Response, RuntimeArgs, StartArgs, SwitchAccountArgs,
+    Response, RunPluginArgs, RuntimeArgs, StartArgs, SwitchAccountArgs,
     ctl::{self, CtlError, FAILED, MISUSED},
     kind_name, state_dir,
 };
@@ -601,7 +601,8 @@ enum Effect {
     /// With `yes`, can end something: a runtime and what is on it, a forward, a start; a refresh
     /// through its cost-guard round, a switch through the forwards it closes.
     Ends,
-    /// With `yes`, runs code, which can change or delete anything on its runtime.
+    /// With `yes`, runs code or a plugin's scripts, which can change or delete anything on their
+    /// runtime.
     Runs,
 }
 
@@ -627,6 +628,8 @@ enum Kind {
     Code,
     /// What code is written in.
     Language,
+    /// A plugin's inputs, by id.
+    Inputs,
     Yes,
 }
 
@@ -642,6 +645,7 @@ impl Kind {
             Kind::Wait => Some(wait_rule()),
             Kind::Code => Some(ctl::code_rule()),
             Kind::Language => Some(language_rule()),
+            Kind::Inputs => Some(INPUTS_RULE.to_owned()),
         }
     }
 
@@ -655,6 +659,9 @@ impl Kind {
         }
     }
 }
+
+/// `ctl run-plugin` takes each input with a flag, where `run_plugin` takes them all at once.
+const INPUTS_RULE: &str = "an object with a string, a number, true or false for each input's id";
 
 /// `get_operation` waits less than `ctl operation --wait` may.
 fn wait_rule() -> String {
@@ -759,6 +766,10 @@ impl Param {
                 "type": "string",
                 "enum": CodeLanguage::ALL.map(CodeLanguage::as_str),
             }),
+            Kind::Inputs => json!({
+                "type": "object",
+                "additionalProperties": { "type": ["string", "number", "boolean"] },
+            }),
             Kind::Yes => json!({ "type": "boolean" }),
         };
         if let Some(default) = self.kind.default() {
@@ -815,17 +826,7 @@ impl Arguments {
     fn number(&mut self, name: &'static str) -> Result<Option<String>, String> {
         match self.take(name) {
             None => Ok(None),
-            // 8000.0 is an integer to JSON Schema, and is 8000 to the check.
-            Some(Value::Number(number)) => Ok(Some(match number.as_f64() {
-                Some(value)
-                    if number.is_f64()
-                        && value.fract() == 0.0
-                        && value.abs() <= f64::from(u32::MAX) =>
-                {
-                    format!("{value:.0}")
-                }
-                _ => number.to_string(),
-            })),
+            Some(Value::Number(number)) => Ok(Some(number_text(&number))),
             Some(Value::String(text)) => Ok(Some(text)),
             Some(other) => Err(format!("{name} {other} is not a number")),
         }
@@ -833,6 +834,31 @@ impl Arguments {
 
     fn required_number(&mut self, name: &'static str) -> Result<String, String> {
         self.number(name)?.ok_or_else(|| self.missing(name))
+    }
+
+    /// A plugin's inputs, as the text that `ctl` gives them in. `null` leaves one out, as it
+    /// does an argument.
+    fn inputs(&mut self) -> Result<BTreeMap<String, String>, String> {
+        let given = match self.take("inputs") {
+            None => return Ok(BTreeMap::new()),
+            Some(Value::Object(given)) => given,
+            Some(other) => return Err(format!("inputs {other} is not {INPUTS_RULE}")),
+        };
+        if given.contains_key("") {
+            return Err("inputs has a value without an input's id".to_owned());
+        }
+        given
+            .into_iter()
+            .filter(|(_, value)| !value.is_null())
+            .map(|(id, value)| match value {
+                Value::String(text) => Ok((id, text)),
+                Value::Number(number) => Ok((id, number_text(&number))),
+                Value::Bool(on) => Ok((id, on.to_string())),
+                other => Err(format!(
+                    "inputs: {id} {other} is not a string, a number, true or false"
+                )),
+            })
+            .collect()
     }
 
     /// Only `true` and `false`: nothing else counts as a yes.
@@ -865,6 +891,18 @@ impl Arguments {
             .map(|v| check(name, &v))
             .transpose()
             .map_err(shown)
+    }
+}
+
+/// A number as `ctl` is given it. 8000.0 is an integer to JSON Schema, and is 8000 to a check.
+fn number_text(number: &Number) -> String {
+    match number.as_f64() {
+        Some(value)
+            if number.is_f64() && value.fract() == 0.0 && value.abs() <= f64::from(u32::MAX) =>
+        {
+            format!("{value:.0}")
+        }
+        _ => number.to_string(),
     }
 }
 
@@ -903,7 +941,7 @@ const ACCOUNT_PARAM: Param = optional("account", Kind::Text, ACCOUNT, Some(ACCOU
 const ID_PARAM: Param = required("id", Kind::Text, OPERATION_ID);
 
 /// The tools, one for each command `ctl` offers, in the order its usage lists them.
-const TOOLS: [Tool; 15] = [
+const TOOLS: [Tool; 17] = [
     Tool {
         name: "get_status",
         title: "Status",
@@ -941,6 +979,16 @@ leaves out.",
         effect: Effect::Reads,
         params: &[],
         build: |_| Ok(Command::Usage.into()),
+    },
+    Tool {
+        name: "list_plugins",
+        title: "Plugins",
+        description: "The plugins that Colab Playground has, for run_plugin: what each one does, \
+the inputs it takes with their defaults, the hardware it asks for, what it needs and the ports it \
+serves. Also the plugin folders that failed to load.",
+        effect: Effect::Reads,
+        params: &[],
+        build: |_| Ok(Command::Plugins.into()),
     },
     Tool {
         name: "start_runtime",
@@ -1110,8 +1158,9 @@ operation that ends once list_runtimes and get_usage show what it found.",
         title: "Switch account",
         description: "Makes a saved account the active one, as the app's switch does. It closes \
 the active account's port forwards; that account's runtimes keep running and billing, and code \
-that run_code runs there keeps running but is no longer followed. Without yes: true it switches \
-nothing and answers with a preview of what closes and what keeps running.",
+that run_code runs there keeps running but is no longer followed. Refused while a plugin runs. \
+Without yes: true it switches nothing and answers with a preview of what closes and what keeps \
+running.",
         effect: Effect::Ends,
         params: &[
             required(
@@ -1134,8 +1183,9 @@ nothing and answers with a preview of what closes and what keeps running.",
         title: "Follow an operation",
         description: "How a change begun by another tool is going: running, succeeded, failed \
 or cancelled, with a start's progress, the outcome of a start, an extension or a new auto-stop, \
-and the output and exit code of code that run_code runs. With wait, it first waits up to that \
-many seconds for the operation to end; still running after the wait is not a failure.",
+the output and exit code of code that run_code runs, and the stage, the log and the local URLs \
+of a plugin that run_plugin runs. With wait, it first waits up to that many seconds for the \
+operation to end; still running after the wait is not a failure.",
         effect: Effect::Reads,
         params: &[
             ID_PARAM,
@@ -1168,14 +1218,14 @@ many seconds for the operation to end; still running after the wait is not a fai
     },
     Tool {
         name: "cancel_operation",
-        title: "Cancel a start or stop code",
+        title: "Cancel a start, code or a plugin",
         description: "Cancels a runtime start that is still under way and gives back anything \
-it got, or stops code that run_code runs. Only a start or code can be cancelled; a forward that \
-is still coming up ends when close_forward closes it. Without yes: true it cancels nothing and \
-answers with a preview. With yes: true it answers at once; follow it with get_operation: a start \
-ends cancelled once nothing it got is left billing, or failed with orphan_suspected if a runtime \
-could not be given back. That runtime may still bill: find it with list_runtimes and stop it \
-with stop_runtime.",
+it got, stops code that run_code runs, or stops a plugin that run_plugin runs, with the runtime \
+started for it. Only these can be cancelled; a forward that is still coming up ends when \
+close_forward closes it. Without yes: true it cancels nothing and answers with a preview. With \
+yes: true it answers at once; follow it with get_operation: a start ends cancelled once nothing \
+it got is left billing, or failed with orphan_suspected if a runtime could not be given back. \
+That runtime may still bill: find it with list_runtimes and stop it with stop_runtime.",
         effect: Effect::Ends,
         params: &[ID_PARAM, YES_PARAM],
         build: |arguments| {
@@ -1230,6 +1280,83 @@ cancel_operation stops it.",
             .into())
         },
     },
+    Tool {
+        name: "run_plugin",
+        title: "Run a plugin",
+        description: "Runs one of the plugins of list_plugins, as the app's Plugins page does: \
+on a new runtime of the active account, which bills until it stops and gets the app's Defaults \
+and limits, or on a runtime that is there and that this app started. One plugin runs at a time, \
+and its scripts can change anything on the runtime. Secret inputs cannot be given here: an \
+optional one is left out, and a plugin that requires one is refused, so the user runs it in the \
+app or with ctl. Google Drive is never connected. Without yes: true it runs nothing and answers \
+with a preview: the inputs, the runtime and the local URLs. With yes: true it answers at once \
+with an operation: get_operation shows its stage and log until it is ready, and then the local \
+URLs of what it serves. A new runtime is stopped again when the plugin fails or cancel_operation \
+stops it.",
+        effect: Effect::Runs,
+        params: &[
+            required(
+                "plugin",
+                Kind::Text,
+                "The plugin's id, as list_plugins lists them",
+            ),
+            optional(
+                "inputs",
+                Kind::Inputs,
+                "The values of the plugin's inputs, as list_plugins lists them",
+                Some(
+                    "every input has its default; one that is required without a default is \
+needed here",
+                ),
+            ),
+            optional(
+                "runtime",
+                Kind::Text,
+                RUNTIME,
+                Some("a new runtime is started for it"),
+            ),
+            optional("account", Kind::Text, ACCOUNT, Some(ACCOUNT_LEFT_OUT)),
+            optional(
+                "hardware",
+                Kind::Hardware,
+                "The hardware to ask Colab for, only for a new runtime",
+                Some("what the plugin asks for, else the hardware in the app's Defaults"),
+            ),
+            optional(
+                "name",
+                Kind::Name,
+                "The session name, only for a new runtime",
+                Some("a name is made up, and a run after a preview uses the one it showed"),
+            ),
+            YES_PARAM,
+        ],
+        build: |arguments| {
+            let plugin = arguments.required_text("plugin")?;
+            let inputs = arguments.inputs()?;
+            let accelerator = arguments
+                .text("hardware")?
+                .map(|value| ctl::check_hardware("hardware", &value))
+                .transpose()
+                .map_err(shown)?;
+            let name = arguments.text("name")?;
+            if let Some(name) = &name {
+                ctl::check_name("name", name).map_err(shown)?;
+            }
+            let args = RunPluginArgs {
+                plugin,
+                inputs,
+                secrets: BTreeMap::new(),
+                runtime: arguments.text("runtime")?,
+                account: arguments.text("account")?,
+                accelerator,
+                name,
+                yes: arguments.yes()?,
+            };
+            ctl::check_run_target(&args, ["runtime", "hardware", "name", "account"])
+                .map_err(shown)?;
+            Ok(Command::RunPlugin(args).into())
+        },
+    },
 ];
 
 #[cfg(test)]
@@ -1257,8 +1384,8 @@ mod tests {
         backend::{BackendError, Build},
         control::{
             CancelArgs, CloseForwardArgs, CtlError, ExecArgs, ExtendArgs, ForwardArgs,
-            MAX_CODE_BYTES, OperationArgs, RefreshArgs, Response, SetAutoStopArgs, StartArgs,
-            StopArgs, SwitchAccountArgs, ctl, listen,
+            MAX_CODE_BYTES, OperationArgs, RefreshArgs, Response, RunPluginArgs, SetAutoStopArgs,
+            StartArgs, StopArgs, SwitchAccountArgs, ctl, listen,
         },
     };
 
@@ -1345,6 +1472,7 @@ mod tests {
             Command::Accounts => "list_accounts",
             Command::Sessions => "list_runtimes",
             Command::Usage => "get_usage",
+            Command::Plugins => "list_plugins",
             Command::Start(_) => "start_runtime",
             Command::Stop(_) => "stop_runtime",
             Command::Extend(_) => "extend_auto_stop",
@@ -1356,6 +1484,7 @@ mod tests {
             Command::Operation(_) => "get_operation",
             Command::Cancel(_) => "cancel_operation",
             Command::Exec(_) => "run_code",
+            Command::RunPlugin(_) => "run_plugin",
         })
     }
 
@@ -1366,6 +1495,7 @@ mod tests {
             ("list_accounts", json!({}), Command::Accounts.into()),
             ("list_runtimes", json!(null), Command::Sessions.into()),
             ("get_usage", json!({}), Command::Usage.into()),
+            ("list_plugins", json!({}), Command::Plugins.into()),
             (
                 "start_runtime",
                 json!({}),
@@ -1559,6 +1689,51 @@ mod tests {
                 })
                 .into(),
             ),
+            (
+                "run_plugin",
+                json!({
+                    "plugin": "llama-cpp",
+                    "inputs": {
+                        "repo": "unsloth/Qwen3-0.6B-GGUF",
+                        "ctx": 4096.0,
+                        "port": 8010,
+                        "alias": null,
+                    },
+                    "hardware": "L4",
+                    "name": "chat-1",
+                    "yes": true,
+                }),
+                Command::RunPlugin(RunPluginArgs {
+                    plugin: "llama-cpp".into(),
+                    inputs: [
+                        ("repo", "unsloth/Qwen3-0.6B-GGUF"),
+                        ("ctx", "4096"),
+                        ("port", "8010"),
+                    ]
+                    .map(|(id, value)| (id.to_owned(), value.to_owned()))
+                    .into(),
+                    accelerator: Some(Accelerator::L4),
+                    name: Some("chat-1".into()),
+                    yes: true,
+                    ..RunPluginArgs::default()
+                })
+                .into(),
+            ),
+            (
+                "run_plugin",
+                json!({
+                    "plugin": "notebook-job",
+                    "runtime": "t4-91c2",
+                    "account": "ada@example.com",
+                }),
+                Command::RunPlugin(RunPluginArgs {
+                    plugin: "notebook-job".into(),
+                    runtime: Some("t4-91c2".into()),
+                    account: Some("ada@example.com".into()),
+                    ..RunPluginArgs::default()
+                })
+                .into(),
+            ),
         ]
     }
 
@@ -1610,14 +1785,19 @@ mod tests {
             .collect()
     }
 
-    /// The argument of a tool that a flag of its `ctl` command gives.
-    fn tool_argument(command: &str, flag: &str) -> String {
-        match (command, flag) {
+    /// The argument of a tool that a flag of its `ctl` command gives; `None` for a flag that no
+    /// tool call has.
+    fn tool_argument(command: &str, flag: &str) -> Option<String> {
+        Some(match (command, flag) {
             // `ctl exec` takes code from a file too, and picks Bash with a flag of its own.
             ("exec", "--file") => "code".to_owned(),
             ("exec", "--bash") => "language".to_owned(),
+            // One object holds what `ctl run-plugin` takes one by one, and a secret in a tool
+            // call would stay in the agent's transcript.
+            ("run-plugin", "--input") => "inputs".to_owned(),
+            ("run-plugin", "--secret") => return None,
             _ => flag.trim_start_matches("--").replace('-', "_"),
-        }
+        })
     }
 
     #[test]
@@ -1629,8 +1809,11 @@ mod tests {
                 .map(|(name, _)| name.replace('-', "_"))
                 .into_iter()
                 .collect();
-            for flag in takes.flags {
-                let argument = tool_argument(command, flag);
+            for argument in takes
+                .flags
+                .iter()
+                .filter_map(|flag| tool_argument(command, flag))
+            {
                 if expected.last() != Some(&argument) {
                     expected.push(argument);
                 }
@@ -1673,6 +1856,17 @@ mod tests {
                     CodeLanguage::Bash => vec!["--bash".to_owned()],
                 })
             }
+            ("inputs", Value::Object(inputs)) => {
+                let pairs: Option<Vec<_>> = inputs
+                    .iter()
+                    .map(|(id, value)| match value {
+                        Value::Null | Value::Array(_) | Value::Object(_) => None,
+                        value => Some(["--input".to_owned(), format!("{id}={}", word(value))]),
+                    })
+                    .collect();
+                Some(pairs?.into_iter().flatten().collect())
+            }
+            ("inputs", _) => None,
             (_, value) => Some(vec![format!("--{}", name.replace('_', "-")), word(value)]),
         }
     }
@@ -1728,6 +1922,14 @@ mod tests {
                     .map(|language| json!(language.as_str()))
                     .chain([json!("ruby")])
                     .collect(),
+                Kind::Inputs => vec![
+                    json!({ "repo": "unsloth/Qwen3-0.6B-GGUF", "port": 8001, "on": true }),
+                    json!({}),
+                    json!({ "extra_args": "--temp=0.6", "top_p": 0.95, "alias": "" }),
+                    json!({ "": "no id" }),
+                    json!({ "port": [8001] }),
+                    json!("port=8001"),
+                ],
                 Kind::Yes => vec![json!(true), json!(false)],
             }
         };
@@ -1867,6 +2069,41 @@ mod tests {
                 "run_code",
                 json!({ "runtime": "t4-91c2", "code": "puts 1", "language": "ruby" }),
                 "language \"ruby\" is not python or bash",
+            ),
+            (
+                "run_plugin",
+                json!({ "inputs": { "port": 8001 } }),
+                "run_plugin needs plugin",
+            ),
+            (
+                "run_plugin",
+                json!({ "plugin": "llama-cpp", "inputs": "port=8001" }),
+                "inputs \"port=8001\" is not an object",
+            ),
+            (
+                "run_plugin",
+                json!({ "plugin": "llama-cpp", "inputs": { "port": [8001] } }),
+                "inputs: port [8001] is not a string, a number, true or false",
+            ),
+            (
+                "run_plugin",
+                json!({ "plugin": "llama-cpp", "secrets": { "api_key": "sk-1" } }),
+                "run_plugin does not take secrets",
+            ),
+            (
+                "run_plugin",
+                json!({ "plugin": "llama-cpp", "runtime": "t4-91c2", "hardware": "T4" }),
+                "give runtime or hardware, not both",
+            ),
+            (
+                "run_plugin",
+                json!({ "plugin": "llama-cpp", "runtime": "t4-91c2", "name": "chat-1" }),
+                "give runtime or name, not both",
+            ),
+            (
+                "run_plugin",
+                json!({ "plugin": "llama-cpp", "account": "ada@example.com" }),
+                "account goes with runtime",
             ),
             (
                 "forward_port",
@@ -2020,12 +2257,13 @@ mod tests {
             ("refresh", true),
             ("switch_account", true),
             ("run_code", true),
+            ("run_plugin", true),
         ] {
             assert_eq!(
                 tool(name)["annotations"]["destructiveHint"],
                 destructive,
                 "{name}: a refresh's cost-guard round can stop a runtime, a switch closes \
-                 forwards, code can delete anything on its runtime"
+                 forwards, code and plugins can delete anything on their runtime"
             );
         }
         assert_eq!(

@@ -278,12 +278,12 @@ impl RealBackend {
             }
             if poll.skipped > 0 {
                 let _ = events.send(PluginRunEvent::LogSkipped {
-                    path: format!("{}/run.log", vm::run_dir(&run_id)),
+                    path: vm::run_log(&run_id),
                 });
             }
             if poll.withheld && !withheld_told.replace(true) {
                 let _ = events.send(PluginRunEvent::LogWithheld {
-                    path: format!("{}/run.log", vm::run_dir(&run_id)),
+                    path: vm::run_log(&run_id),
                 });
             }
             if !poll.log.is_empty() {
