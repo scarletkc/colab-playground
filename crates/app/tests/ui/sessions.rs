@@ -1050,22 +1050,12 @@ fn stop_all_and_quit_closes_only_when_nothing_is_left(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_quit_action_asks_like_closing_the_window(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
-    let menus = app
-        .cx
-        .update(|_, cx| colab_playground::platform::app_menus(cx));
-    assert_eq!(menus.len(), 1, "the macOS app menu with Quit");
-    assert_eq!(
-        colab_playground::platform::quit_bindings().len(),
-        1,
-        "Cmd+Q"
-    );
-    app.cx.update(|window, cx| {
-        window.dispatch_action(Box::new(colab_playground::platform::Quit), cx)
-    });
+    app.cx
+        .update(|window, cx| window.dispatch_action(Box::new(colab_playground::menu::Quit), cx));
     app.settle();
     assert!(
         matches!(app.overlay(), Some(Overlay::Quit(_))),
-        "Cmd+Q opens the same prompt"
+        "Quit in the menu bar opens the same prompt"
     );
 }
 

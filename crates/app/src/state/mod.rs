@@ -6,6 +6,7 @@
 //! with a `CancelToken`, and applies the result on the foreground.
 
 mod accounts;
+mod commands;
 mod control;
 mod defaults;
 mod environment;
@@ -365,12 +366,7 @@ impl AppState {
             async {}
         })
         .detach();
-        // Cmd+Q (bound with the app menu on macOS only) asks the same question as every other
-        // way of quitting.
-        platform::install_quit(cx);
-        cx.on_action(|_: &platform::Quit, cx: &mut App| {
-            AppState::global(cx).update(cx, |state, cx| state.request_quit(cx));
-        });
+        crate::menu::install(&state, cx);
         state
     }
 
