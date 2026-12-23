@@ -18,7 +18,7 @@ use crate::plugins::{
 };
 use crate::provision::{self, ProvisionEvent, ProvisionOutcome, ProvisionSpec};
 use crate::quant::GgufListing;
-use crate::sessions::{HardwareRate, RunRecord, StopReason, TrackedSession};
+use crate::sessions::{HardwareRate, RunRecord, TrackedSession};
 use crate::tunnel::{TunnelCtx, TunnelEvent, TunnelId, TunnelInfo, TunnelSpec};
 use crate::updater::{self, Installed, InstalledCopy, SelfUpdate, UpdateProgress};
 use crate::usage::poll_due;
@@ -839,22 +839,17 @@ impl Backend for RealBackend {
                 &plugin, &account, &session, env, &secrets, &record, &events, cancel,
             )
         });
-        if let Err(e) = &result {
-            if ends_run(e) {
+        result.map_err(|e| {
+            if ends_run(&e) {
                 self.forget_run(&account, &session, &record.run_id);
             }
             // A cancelled run always gives back the runtime it provisioned.
             if provisioned && (e.kind == ErrorKind::Cancelled || spec.stop_on_failure) {
-                let _ = self.inner.stop(
-                    &target(&self.inner),
-                    &StopOptions {
-                        reason: StopReason::Provision,
-                    },
-                    &CancelToken::new(),
-                );
+                self.give_back(&target(&self.inner), e)
+            } else {
+                e
             }
-        }
-        result
+        })
     }
 
     fn reattach_run(
@@ -921,21 +916,17 @@ impl Backend for RealBackend {
         }
         // Only the run's own end stops anything: a runtime the app could not reach may well
         // be running the script still.
-        if let Err(e) = &result
-            && ends_run(e)
-        {
+        result.map_err(|e| {
+            if !ends_run(&e) {
+                return e;
+            }
             self.forget_run(&target.account, &session, &record.run_id);
             if record.provisioned && (e.kind == ErrorKind::Cancelled || record.stop_on_failure) {
-                let _ = self.inner.stop(
-                    target,
-                    &StopOptions {
-                        reason: StopReason::Provision,
-                    },
-                    &CancelToken::new(),
-                );
+                self.give_back(target, e)
+            } else {
+                e
             }
-        }
-        result
+        })
     }
 
     fn confirm_drive_access(&self, account: &AccountId, session: &str) -> Result<()> {

@@ -110,7 +110,7 @@ pub(super) const MESSAGES: Messages = &[
     (SETTINGS_CONTROL_CHANGES_TITLE, "同时允许更改"),
     (
         SETTINGS_CONTROL_CHANGES_DESCRIPTION,
-        "开启后，这些程序可以在当前账号上启动运行时、延长或设置其自动停止时间、转发其端口、在其上运行代码，停止任何已保存账号上的运行时，刷新用量，并在已保存的账号之间切换。它们运行的代码可以更改所在运行时上的任何内容。运行时在停止前会一直消耗计算单元。你的默认值和限制依然适用，且只能在此窗口中更改。",
+        "开启后，这些程序可以在当前账号上启动运行时、延长或设置其自动停止时间、转发其端口、在其上运行代码和插件，停止任何已保存账号上的运行时，刷新用量，并在已保存的账号之间切换。它们运行的代码和插件可以更改所在运行时上的任何内容。运行时在停止前会一直消耗计算单元。你的默认值和限制依然适用，且只能在此窗口中更改。",
     ),
     (SETTINGS_CONTROL_PROGRAM_TITLE, "要运行的程序"),
     (
@@ -135,6 +135,14 @@ pub(super) const MESSAGES: Messages = &[
     (
         CTL_STOPPING_CODE_TOAST,
         "正在按命令行的请求停止 {name} 上运行的代码",
+    ),
+    (
+        CTL_RUNNING_PLUGIN_TOAST,
+        "正在按命令行的请求在 {name} 上运行插件「{plugin}」",
+    ),
+    (
+        CTL_CANCELLING_PLUGIN_TOAST,
+        "正在按命令行的请求取消插件「{plugin}」",
     ),
     (
         CTL_EXTENDING_TOAST,

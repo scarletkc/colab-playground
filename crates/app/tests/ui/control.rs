@@ -95,7 +95,7 @@ pub(crate) fn refusal(response: Response) -> Code {
     failure.code
 }
 
-fn start(accelerator: Option<Accelerator>, name: Option<&str>, yes: bool) -> Command {
+pub(crate) fn start(accelerator: Option<Accelerator>, name: Option<&str>, yes: bool) -> Command {
     Command::Start(StartArgs {
         accelerator,
         name: name.map(str::to_owned),
@@ -103,7 +103,7 @@ fn start(accelerator: Option<Accelerator>, name: Option<&str>, yes: bool) -> Com
     })
 }
 
-fn stop(runtime: &str, account: Option<&str>, yes: bool) -> Command {
+pub(crate) fn stop(runtime: &str, account: Option<&str>, yes: bool) -> Command {
     Command::Stop(StopArgs {
         runtime: runtime.into(),
         account: account.map(str::to_owned),
@@ -1211,7 +1211,12 @@ fn extend(runtime: &str, account: Option<&str>, yes: bool) -> Command {
     })
 }
 
-fn forward(runtime: &str, remote: Option<u16>, local: Option<u16>, yes: bool) -> Command {
+pub(crate) fn forward(
+    runtime: &str,
+    remote: Option<u16>,
+    local: Option<u16>,
+    yes: bool,
+) -> Command {
     Command::Forward(ForwardArgs {
         runtime: runtime.into(),
         account: None,
@@ -1222,7 +1227,7 @@ fn forward(runtime: &str, remote: Option<u16>, local: Option<u16>, yes: bool) ->
     })
 }
 
-fn close_forward(local_port: u16, yes: bool) -> Command {
+pub(crate) fn close_forward(local_port: u16, yes: bool) -> Command {
     Command::CloseForward(CloseForwardArgs { local_port, yes })
 }
 

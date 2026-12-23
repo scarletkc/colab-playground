@@ -56,6 +56,11 @@ pub fn run_dir(run_id: &str) -> String {
     format!("{VM_BASE}/runs/{run_id}")
 }
 
+/// All of a run's log, a file on the runtime.
+pub fn run_log(run_id: &str) -> String {
+    format!("{}/run.log", run_dir(run_id))
+}
+
 /// Code that writes the plugin script into its run directory and starts it
 /// detached (own session), passing `PLUGIN_*` variables only to the child.
 pub fn plugin_launch_snippet(script: &[u8]) -> String {

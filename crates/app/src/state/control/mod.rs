@@ -13,6 +13,7 @@ use colab_playground_core::{
     backend::{Runtime, RuntimeRef},
     clock::{serde_dur, serde_secs, unix_secs},
     guard::{Concern, GuardPolicy},
+    plugins::{InputValue, LocalizedText, PluginInfo, PluginSource},
     sessions::Accelerator,
     tunnel::TunnelInfo,
     usage::{BalancePoint, UsageSnapshot},
@@ -53,6 +54,25 @@ fn load_state<'a, T, U>(load: &'a Load<T>, ready: impl FnOnce(&'a T) -> U) -> Lo
         Load::Loading => LoadState::Loading,
         Load::Ready(value) => LoadState::Ready(ready(value)),
         Load::Failed(error) => LoadState::Failed { error },
+    }
+}
+
+/// A plugin's input value: a whole number as an integer, as the runtime is given it, instead of
+/// with the `.0` a float is written with.
+fn input_value(value: &InputValue) -> Value {
+    match value {
+        InputValue::Bool(on) => json!(on),
+        InputValue::Number(number) => number_value(*number),
+        InputValue::Text(text) => json!(text),
+    }
+}
+
+fn number_value(number: f64) -> Value {
+    let whole = number as i64;
+    if whole as f64 == number {
+        json!(whole)
+    } else {
+        json!(number)
     }
 }
 
@@ -121,6 +141,15 @@ struct UsageAnswer<'a> {
     now: Option<SystemTime>,
     #[serde(flatten)]
     usage: LoadState<'a, Value>,
+    refreshing: bool,
+}
+
+#[derive(Serialize)]
+struct PluginsAnswer<'a> {
+    #[serde(serialize_with = "serde_secs::option::serialize")]
+    now: Option<SystemTime>,
+    #[serde(flatten)]
+    plugins: LoadState<'a, Value>,
     refreshing: bool,
 }
 
@@ -221,6 +250,7 @@ impl AppState {
             Command::Accounts => read(serde_json::to_value(self.accounts_answer())),
             Command::Sessions => read(serde_json::to_value(self.sessions_answer())),
             Command::Usage => read(serde_json::to_value(self.usage_answer())),
+            Command::Plugins => read(serde_json::to_value(self.plugins_answer())),
             Command::Operation(args) => self.control_operation(&args.id),
             Command::Start(args) => self.control_start(args, cx),
             Command::Stop(args) => self.control_stop(args, cx),
@@ -232,6 +262,7 @@ impl AppState {
             Command::SwitchAccount(args) => self.control_switch_account(args, cx),
             Command::Cancel(args) => self.control_cancel(args, cx),
             Command::Exec(args) => self.control_exec(args, cx),
+            Command::RunPlugin(args) => self.control_run_plugin(args, cx),
             Command::Activate => Ok(serde_json::json!({})),
         };
         match data {
@@ -401,6 +432,89 @@ impl AppState {
             .find(|account| &account.id == id)?
             .email
             .as_deref()
+    }
+
+    fn plugins_answer(&self) -> PluginsAnswer<'_> {
+        let plugins = load_state(self.plugins(), |list| {
+            let plugins: Vec<Value> = list.iter().map(|info| self.plugin_answer(info)).collect();
+            let failed: Vec<Value> = self
+                .failed_plugins()
+                .iter()
+                .map(|failure| json!({ "folder": &failure.folder, "error": &failure.error }))
+                .collect();
+            json!({
+                "plugins": plugins,
+                // Folders that hold no plugin this build can load.
+                "failed": failed,
+            })
+        });
+        PluginsAnswer {
+            now: self.backend_now(),
+            plugins,
+            refreshing: self.plugins().ready().is_some() && self.ops.is_running(Op::Plugins),
+        }
+    }
+
+    /// A plugin as its manifest describes it, with its texts in the window's language.
+    fn plugin_answer(&self, info: &PluginInfo) -> Value {
+        let manifest = &info.manifest;
+        let text = |text: &LocalizedText| self.localized(text).map(str::to_owned);
+        let inputs: Vec<Value> = manifest
+            .inputs
+            .iter()
+            .map(|input| {
+                json!({
+                    "id": &input.id,
+                    "type": input.kind,
+                    "required": input.required,
+                    "label": text(&input.label),
+                    "help": text(&input.help),
+                    "default": input.default.as_ref().map(input_value),
+                    "options": &input.options,
+                    "min": input.min.map(number_value),
+                    "max": input.max.map(number_value),
+                })
+            })
+            .collect();
+        let stages: Vec<Value> = manifest
+            .stages
+            .iter()
+            .map(|stage| json!({ "id": &stage.id, "label": text(&stage.label) }))
+            .collect();
+        let endpoints: Vec<Value> = manifest
+            .endpoints
+            .iter()
+            .map(|endpoint| {
+                json!({
+                    "id": &endpoint.id,
+                    "kind": &endpoint.kind,
+                    "label": text(&endpoint.label),
+                    "path": &endpoint.path,
+                    // One of the two: a fixed port, or the input that sets it.
+                    "port": endpoint.port,
+                    "port_input": endpoint.port_input.as_deref(),
+                })
+            })
+            .collect();
+        json!({
+            "id": &manifest.id,
+            "name": self.plugin_name(info),
+            "description": text(&manifest.description),
+            "version": &manifest.version,
+            "bundled": info.source == PluginSource::Bundled,
+            "enabled": info.enabled,
+            "inputs": inputs,
+            // What a new runtime for it is asked for with, before the Defaults.
+            "hardware": &manifest.provision,
+            "needs": &manifest.needs,
+            "stages": stages,
+            "endpoints": endpoints,
+        })
+    }
+
+    /// A plugin's text in the window's language.
+    fn localized<'a>(&self, text: &'a LocalizedText) -> Option<&'a str> {
+        text.get(self.language().tag())
     }
 
     fn usage_total(&self) -> UsageTotal {

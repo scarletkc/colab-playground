@@ -1705,6 +1705,31 @@ fn cancelling_at_the_consent_page_answers_the_kernel_and_gives_back_a_new_runtim
 }
 
 #[test]
+fn a_run_that_cannot_give_back_its_runtime_suspects_an_orphan() {
+    let f = fixture();
+    f.adopt_alice();
+    f.install_drive_plugin();
+    f.knob("stop_fails", json!(true));
+    f.knob("helper_fails", json!(["unassign"]));
+
+    let cancel = CancelToken::new();
+    let (cancelled, _) = run_answering(&f, f.drive_run(true, None), &cancel, |_, _, _| {
+        cancel.cancel();
+    });
+    let error = cancelled.unwrap_err();
+    assert!(error.is(ErrorKind::OrphanSuspected), "{error}");
+    assert!(error.detail.contains("cancelled"), "{error}");
+    assert_eq!(f.assignments("alice").len(), 1, "it still bills");
+
+    f.knob("plugin_fail_stage", json!("download"));
+    let (failed, _) = run_answering(&f, f.drive_run(false, None), &nc(), |_, _, _| {});
+    let error = failed.unwrap_err();
+    assert!(error.is(ErrorKind::OrphanSuspected), "{error}");
+    assert!(error.detail.contains("plugin_run_failed"), "{error}");
+    assert_eq!(f.assignments("alice").len(), 2);
+}
+
+#[test]
 fn a_cli_the_drive_wrapper_cannot_take_over_is_reported_not_run() {
     let f = fixture();
     f.adopt_alice();

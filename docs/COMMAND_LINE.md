@@ -1,20 +1,20 @@
 # Control from the command line
 
 `colab-playground ctl` lets a script or an AI agent read what the running app shows, and start,
-stop and extend runtimes, forward their ports, run code on them, refresh what the app shows and
-switch accounts through it, so the window shows what they do as it happens. It asks the running
-app and does nothing on its own: it never starts the app, signs in or runs `colab`.
+stop and extend runtimes, forward their ports, run code and plugins on them, refresh what the app
+shows and switch accounts through it, so the window shows what they do as it happens. It asks the
+running app and does nothing on its own: it never starts the app, signs in or runs `colab`.
 
 1. Turn it on in Settings → Command line → "Allow control from the command line". It is off until
    you do, and while it is off every command answers `control_off`. On its own it lets programs
    read, not change anything.
 2. To let them change things too, also turn on "Also allow changes" below it: starting, stopping
    and extending runtimes, setting an auto-stop on one that has none, opening and closing port
-   forwards, running code on runtimes, refreshing the usage (with the cost-guard round that comes
-   with it) and switching between saved accounts. A runtime started or extended this way uses
-   compute units like any other, and code run this way can change anything on its runtime. Until
-   you do, every command that takes `--yes` answers `changes_off`; turning the first switch off
-   turns this one off as well.
+   forwards, running code and plugins on runtimes, refreshing the usage (with the cost-guard round
+   that comes with it) and switching between saved accounts. A runtime started or extended this
+   way uses compute units like any other, and code or a plugin run this way can change anything on
+   its runtime. Until you do, every command that takes `--yes` answers `changes_off`; turning the
+   first switch off turns this one off as well.
 3. Call the program you start the app with, followed by `ctl`: "Program to run", below the two
    switches, shows its path and copies it. The app does not add it to `PATH`, so in these
    examples `colab-playground` stands for that path (from source, use
@@ -26,6 +26,7 @@ app and does nothing on its own: it never starts the app, signs in or runs `cola
    colab-playground ctl accounts    # the saved accounts and the active one
    colab-playground ctl sessions    # the runtimes on every saved account
    colab-playground ctl usage       # compute units per account and in total
+   colab-playground ctl plugins     # the plugins, and the inputs each one takes
    colab-playground ctl start --hardware T4         # what a start would do; --yes starts it
    colab-playground ctl stop a100-7f3a              # what a stop would do; --yes stops it
    colab-playground ctl extend a100-7f3a            # what an extension would do; --yes extends
@@ -33,10 +34,11 @@ app and does nothing on its own: it never starts the app, signs in or runs `cola
    colab-playground ctl close-forward 8000 --yes    # close the forward on localhost:8000
    colab-playground ctl set-auto-stop a100-7f3a     # what auto-stop it would set; --yes sets it
    colab-playground ctl exec a100-7f3a --file train.py  # what running it would do; --yes runs it
+   colab-playground ctl run-plugin llama-cpp --input repo=unsloth/Qwen3-0.6B-GGUF  # what the run would do; --yes runs it
    colab-playground ctl refresh                     # what a refresh would fetch; --yes refreshes
    colab-playground ctl switch-account lin@example.com  # what a switch would affect; --yes switches
    colab-playground ctl operation <id> --wait 600   # follow a change until it ends
-   colab-playground ctl cancel <id> --yes           # cancel a start, or stop code that runs
+   colab-playground ctl cancel <id> --yes           # cancel a start, or stop code or a plugin
    ```
 
 - **Which app it asks:** the one on the backend the app itself would pick: `--mock` or `--real`,
@@ -65,21 +67,21 @@ app and does nothing on its own: it never starts the app, signs in or runs `cola
 | `changes_off` | Changes from the command line are turned off; the message says where to turn them on. |
 | `quitting` | The app is closing, or restarting into an update (also while it asks whether to quit, or downloads an update). Ask again in a moment. |
 | `timeout` | The app did not answer in time. It leaves undone a request nobody waits for any more, so a change asked this way almost never still happens; after a `start --yes` that ended like this, look at `sessions` before asking again. |
-| `not_ready` | What the command needs is still loading (the accounts, the runtime list), or could not be loaded; the message says which. |
+| `not_ready` | What the command needs is still loading (the accounts, the runtime list, the plugins), or could not be loaded; the message says which. |
 | `no_active_account` | No account is active: none is signed in, the CLI is not set up, or it is signed in to an account the app has not saved. `switch-account` makes a saved account the active one. |
-| `account_changing` | An account is being added, switched or removed in the window; for `start`, `extend`, `set-auto-stop`, `forward`, `exec` and `switch-account`, also while the switch or sign-in dialog is open there, and for `switch-account` the removal dialog too. |
+| `account_changing` | An account is being added, switched or removed in the window; for `start`, `extend`, `set-auto-stop`, `forward`, `exec`, `run-plugin` and `switch-account`, also while the switch or sign-in dialog is open there, and for `switch-account` the removal dialog too. |
 | `form_open` | The New session dialog is open in the window with what was entered there (the form, or a start that failed or was cancelled); it is left alone until it is started or closed there. For `switch-account`, also while the forward dialog or the confirmation to cancel an auto-stop is open: each acts on the active account. |
 | `session_limit_reached` | The active account has as many runtimes as this app starts per account (Settings → Defaults); the message names them. |
-| `no_such_runtime`, `ambiguous_runtime` | `stop`, `extend`, `set-auto-stop`, `forward` or `exec` named no listed runtime, or more than one. |
+| `no_such_runtime`, `ambiguous_runtime` | `stop`, `extend`, `set-auto-stop`, `forward`, `exec` or `run-plugin` named no listed runtime, or more than one. |
 | `already_stopping` | That runtime is being stopped already. |
-| `account_not_active` | `extend`, `set-auto-stop`, `forward` and `exec` act only on runtimes of the active account, as the window does; `switch-account` changes it. |
+| `account_not_active` | `extend`, `set-auto-stop`, `forward`, `exec` and `run-plugin` act only on runtimes of the active account, as the window does; `switch-account` changes it. |
 | `no_auto_stop` | `extend` named a runtime without an auto-stop: one opened in the browser or another tool, or one whose auto-stop is off because it was started without one or cancelled (`set-auto-stop` gives one to a runtime this app started). |
 | `has_auto_stop` | `set-auto-stop` named a runtime that has an auto-stop; `extend` moves it. Right after an auto-stop was set it can come as a failed operation instead. |
-| `not_managed` | `set-auto-stop` named a runtime this app did not start (opened in the browser or another tool), which has no watchdog of the app's to put an auto-stop on. |
+| `not_managed` | `set-auto-stop` named a runtime this app did not start (opened in the browser or another tool), which has no watchdog of the app's to put an auto-stop on. `run-plugin` named one: the app runs plugins only on runtimes it started, as in the window. |
 | `auto_stop_changing` | That runtime's auto-stop is being extended, set or cancelled already. |
 | `extension_not_due` | `extend` named a runtime with more time left before its auto-stop than one extension adds; ask again once that much or less is left. Right after an extension it can come as a failed operation instead. |
 | `unnamed_runtime` | `forward` or `exec` named a runtime without a session name to reach it by, such as one opened in the browser. For `exec`, also one whose session name the app does not pass to the Colab CLI because the app would not have given it, such as one with a space that the CLI took before its account was added. |
-| `port_in_use` | Another forward of the app listens on that port of this computer. |
+| `port_in_use` | Another forward of the app listens on that port of this computer. For `run-plugin`, on one the plugin would be reached at, and no forward to the plugin's own port is open: close that forward, or give the input that sets the port another one. |
 | `already_forwarding` | That port of that runtime is being forwarded already. |
 | `no_such_forward`, `ambiguous_forward` | `close-forward` named a port that no forward listens on, or one that more than one forward is listed on (close those in the window). |
 | `already_closing` | That forward is being closed already. |
@@ -87,9 +89,13 @@ app and does nothing on its own: it never starts the app, signs in or runs `cola
 | `no_such_account` | `switch-account` named no saved account. |
 | `already_active` | `switch-account` named the account that is active already. |
 | `start_under_way` | `switch-account` was asked while a runtime is being started or a plugin deployed; as in the window, accounts change only once that has ended or been cancelled. |
+| `no_such_plugin` | `run-plugin` named no installed plugin. |
+| `plugin_disabled` | `run-plugin` named a plugin that is disabled on the Plugins page. |
+| `invalid_input` | An input of `run-plugin` is missing, is not one the plugin has, or has a value it does not take; the message names it, never its value. |
+| `plugin_running` | A plugin runs already, from the window or the command line, and the app runs one at a time. Ask again once it is ready or has ended, or cancel it. |
 | `unknown_operation` | This run of the app has no operation with that id. |
 | `code_limit_reached` | Code runs in 4 operations already, as many as the app follows at once; wait for one to end, or cancel one. |
-| `operation_ended`, `not_cancellable` | `cancel` was asked for an operation that has ended, or for one that is neither a start nor code that runs. |
+| `operation_ended`, `not_cancellable` | `cancel` was asked for an operation that has ended, or for one that is not a start, code that runs or a plugin's run. |
 | `connection_failed`, `bad_response` | Something other than the app answered, or the connection broke. |
 | `unauthorized`, `invalid_request`, `unsupported_version`, `wrong_backend` | The request did not come from this version of `ctl`, for example after an update replaced the program while an older copy still runs. Restart the app. |
 
@@ -97,8 +103,8 @@ app and does nothing on its own: it never starts the app, signs in or runs `cola
 
 - **Every `data`:** `now`, the app's clock when it answered. Times are seconds since the Unix
   epoch on that clock, durations are seconds, and compute units are numbers (`cu`).
-- **Unknown is never empty or zero.** `accounts`, `sessions` and `usage`, and the parts of
-  `status`, carry a `state`: `not_loaded` (not asked for yet, as before the CLI is set up and an
+- **Unknown is never empty or zero.** `accounts`, `sessions`, `usage` and `plugins`, and the parts
+  of `status`, carry a `state`: `not_loaded` (not asked for yet, as before the CLI is set up and an
   account saved), `loading`, `ready`, or `failed` with an `error`. Lists and totals are there only when `ready`.
   A total over accounts whose usage is not known says how many it leaves out, and is `null`
   while it knows none. `refreshing` is true while a newer reading is on its way.
@@ -140,6 +146,13 @@ app and does nothing on its own: it never starts the app, signs in or runs `cola
   `null` while not known), `stale` (the window marks it stale: a refresh failed or it is
   old), `eta_secs` (time left at the current rate), `unmanaged_runtimes` (`null`
   when not known), `error` and `history` (recent balances).
+- **`plugins`:** `plugins`, each with `id`, `name`, `description`, `version`, `bundled`, `enabled`,
+  `inputs` (each with `id`, `type`, `required`, `label`, `help`, `default`, and by type `options`
+  or `min` and `max`), `hardware` (what it asks for on a new runtime: `accelerator`,
+  `min_vram_mib`, `high_mem`), `needs`, `stages` and `endpoints` (what it serves, each with `kind`,
+  `path` and its fixed `port` or the `port_input` that sets it); and `failed`, the plugin folders
+  that could not be loaded, each with its `folder` and `error`. Names and texts are in the app's
+  language, and what the fields mean is in [PLUGINS.md](PLUGINS.md).
 
 ## Changing things
 
@@ -150,8 +163,8 @@ app and does nothing on its own: it never starts the app, signs in or runs `cola
   the runtime like any other, and the same limits apply.
 - **Refused, not queued.** A change that cannot happen now (an account being switched, the limit
   reached, the app closing, that runtime's auto-stop or forward being changed already, an
-  extension that is not due yet, a refresh under way, as much code running as the app follows) is
-  refused with its code, and nothing waits to happen later.
+  extension that is not due yet, a refresh under way, as much code running as the app follows, a
+  plugin running already) is refused with its code, and nothing waits to happen later.
 - **`start`** starts a runtime on the active account. `--hardware` is `CPU`, `T4`, `L4`, `G4`,
   `A100`, `H100`, `V5E1` or `V6E1` (any case), `--name` a session name; everything else comes from
   Settings → Defaults, as the New session dialog fills it in. No option changes a limit (the
@@ -251,6 +264,40 @@ app and does nothing on its own: it never starts the app, signs in or runs `cola
   `account_not_active` after a switch to another account, in the window or with `switch-account`,
   or Colab's error after several asks in a row failed. The code may then still run, and
   `output_file` keeps what it writes. `ctl` itself exits 0 whatever the code exits with.
+- **`run-plugin <plugin>`** runs a plugin, named by its `id` in `plugins`, as the Plugins page
+  does. That page shows the run, and what was entered in its form stays there. `--input
+  <id>=<value>` gives one input and can be repeated; an input left out, or given as blank, has its
+  default. A secret input is never an argument, which other programs could read and a shell keeps
+  in its history: `--secret <id>` names it, and its value is one line of standard input, in the
+  order of the flags when there are more. Without `--runtime` the plugin gets a new runtime,
+  started on the active account like one from `start`: with the hardware the plugin asks for, or
+  `--hardware`, under `--name` or a name made up for it, and with the Defaults and their limits
+  for the rest. `--runtime`, with `--account` as for `stop`, runs it on a runtime of the active
+  account that this app started. The app runs one plugin at a time (`plugin_running`), and its
+  scripts can change anything on the runtime, as code from `exec` can. Google Drive is never
+  connected this way, also for a plugin that asks for it: you allow that in the browser, from the
+  window. The Hugging Face token saved in the window goes to a plugin that needs it, as in the
+  window. The preview holds `plugin` (`id`, `name`), `inputs` (every input with the value the run
+  gets, `null` where it has none, without the secret ones), `secrets` (the ids of those given),
+  `sends_saved_hf_token` (`null` while it is not known whether one is saved), `runtime` (as in
+  `sessions`) or `new_runtime` (as the preview of `start`), the other one being `null`,
+  `endpoints`, and `stops_runtime_on_failure`: a runtime started for the plugin is stopped again
+  when the plugin fails, and one that was there keeps running.
+  The operation has `plugin`, `runtime` (`id`, `label`) or `new_runtime` (`name`, `accelerator`,
+  `high_mem`), `progress` (the steps of the new runtime's start, as for `start`), `status` (what
+  the plugin last reported: `state`, `stage`, `progress` from 0 to 1, `message` and `outputs`;
+  `null` before it has), `log` (the end of its log, at most 64 KiB, with secrets hidden as in the
+  window), `log_file` (the file on the runtime with all of it) and `endpoints` (each with `id`,
+  `kind`, `label`, `remote_port`, `url` and `forward`). It ends `succeeded` once the plugin is
+  ready, and the plugin and its runtime then keep running, and billing, until the runtime stops.
+  The app forwards each endpoint to the same port of this computer as the plugin becomes ready,
+  or uses the forward to it that is open already, on whichever port; `url` answers once its
+  `forward` is `up`, a moment later. `forward` is `null` before that, and when the forward was
+  closed or could not be opened (`forward` tries again). It is `null` for good once a later run
+  serves that port of the runtime, or a new runtime has its name. The operation ends
+  `failed` with `plugin_run_failed` when the plugin reports a failure or ends too early, with
+  the error of the start when no runtime could be had, and with `orphan_suspected` when the
+  runtime started for the plugin could not be stopped again and may still bill.
 - **`refresh`** fetches the usage of every saved account and lists their runtimes again, as the
   window's refresh does. While the app manages runtimes, the cost-guard round that comes with it
   stops any of them that crossed one of its limits, as the rounds the app runs on its own do;
@@ -280,14 +327,14 @@ app and does nothing on its own: it never starts the app, signs in or runs `cola
 - **Operations.** Every change answers `--yes` at once with `{"operation": {…}}`, as
   `ctl operation <id>` shows it: each waits on Colab or on a forward's connection, which takes
   seconds or longer, and the app answers one request at a time. An operation has `id`, `kind`
-  (`start`, `stop`, `extend`, `forward`, `close_forward`, `set_auto_stop`, `exec`, `refresh` or
-  `switch_account`), `state` (`running`, `succeeded`, `failed` with an `error`, or `cancelled`),
+  (`start`, `stop`, `extend`, `forward`, `close_forward`, `set_auto_stop`, `exec`, `run_plugin`,
+  `refresh` or `switch_account`), `state` (`running`, `succeeded`, `failed` with an `error`, or `cancelled`),
   `cancelling`, `started_at`, `ended_at` and `account` (`id`, `email`: the account it acts on, the
   one switched to for a switch, and `null` for a refresh, which covers every saved account). By
   kind, it has `runtime` (for a start `name`, `accelerator`, `high_mem`; for a stop, an
   extension, a set auto-stop or code `id`, `label`) or `forward` (as in the preview of
   `forward`); an extension also has `extend_by` and `outcome`, a set auto-stop `auto_stop_in` and
-  `outcome`, and code what `exec` lists. A refresh has `guard_round`, and a switch `from` (`id`,
+  `outcome`, and code and a plugin what `exec` and `run-plugin` list. A refresh has `guard_round`, and a switch `from` (`id`,
   `email`; `null` when no saved account was active). A start also has `progress`, its steps as
   the window lists them (each with an `event` such as `allocating`, `waiting_for_capacity`,
   `probed`, `releasing`, `retrying` or `ready`; a wait for a free machine is one
@@ -305,10 +352,13 @@ app and does nothing on its own: it never starts the app, signs in or runs `cola
   in the window ends the operation the same way. For code that runs, `cancel <id> --yes` stops
   the code and what it started in its process group (asked to end, then killed after 5 seconds;
   a program that left the group, as a daemon does, keeps running), and the operation ends as
-  `cancelled` with what the code wrote last in `output`.
-  Only a start or code that runs can be cancelled (`not_cancellable` for the others: a forward
-  that is still coming up ends when `close-forward` closes it), and not once it has ended
-  (`operation_ended`). Nothing else cancels: a `ctl` that is stopped or killed while it waits
+  `cancelled` with what the code wrote last in `output`. For a plugin, `cancel <id> --yes` does
+  what Cancel on the Plugins page does: it stops the plugin's script, and a runtime started for it
+  as well, while one that was there keeps running. A runtime that could not be stopped ends this
+  operation as `failed` with `orphan_suspected` too.
+  Only a start, code that runs or a plugin's run can be cancelled (`not_cancellable` for the
+  others: a forward that is still coming up ends when `close-forward` closes it), and not once it
+  has ended (`operation_ended`): a plugin that is ready ends with its runtime (`stop`). Nothing else cancels: a `ctl` that is stopped or killed while it waits
   leaves the operation running.
 - **How long an id lasts:** until the app quits, and the app keeps the 100 operations that ended
   last. For an id from before that, from before a restart, or one it never gave, `operation`
@@ -348,6 +398,7 @@ demo data. `mcp --help` prints the usage.
 | `list_accounts` | `ctl accounts` | |
 | `list_runtimes` | `ctl sessions` | |
 | `get_usage` | `ctl usage` | |
+| `list_plugins` | `ctl plugins` | |
 | `start_runtime` | `ctl start` | `hardware`, `name`, `yes` |
 | `stop_runtime` | `ctl stop` | `runtime`, `account`, `yes` |
 | `extend_auto_stop` | `ctl extend` | `runtime`, `account`, `yes` |
@@ -359,13 +410,17 @@ demo data. `mcp --help` prints the usage.
 | `get_operation` | `ctl operation` | `id`, `wait` |
 | `cancel_operation` | `ctl cancel` | `id`, `yes` |
 | `run_code` | `ctl exec` | `runtime`, `code`, `language` (`python` or `bash`), `account`, `yes` |
+| `run_plugin` | `ctl run-plugin` | `plugin`, `inputs`, `runtime`, `account`, `hardware`, `name`, `yes` |
 
 - **Arguments:** a tool takes the arguments of its `ctl` command under the same names, with `_`
   for `-` (`local_port` for `--local-port`), and checks them as `ctl` does, but for a shorter
   `wait` (see **Waiting**); the description of each argument says which values it takes and what
-  the app uses when it is left out. Only `run_code` takes them another way: the code itself in
-  `code`, at most 256 KiB, where `ctl exec` takes `--code` or `--file`, and `language` where
-  `ctl exec` takes `--bash`.
+  the app uses when it is left out. Two tools take them another way. `run_code` takes the code
+  itself in `code`, at most 256 KiB, where `ctl exec` takes `--code` or `--file`, and `language`
+  where `ctl exec` takes `--bash`. `run_plugin` takes all inputs as one object in `inputs`, by id,
+  and no secret ones: what an agent passes to a tool stays in its conversation. A plugin runs
+  without a secret that is optional; one that requires it is run in the window or with
+  `ctl run-plugin --secret`.
 - **Answers:** what `ctl` would print, as the call's text and as its structured content. The call
   is an error (`isError`) when `ok` is `false`, with the codes in the table above; arguments the
   tool cannot take answer `invalid_arguments` that way too.
@@ -373,7 +428,7 @@ demo data. `mcp --help` prints the usage.
   does without `--yes`. The tools say which of them only read, which add something (start,
   extend, forward, set an auto-stop) and which can end or delete something (stop, close a
   forward, cancel, refresh with its cost-guard round, switch accounts with the forwards it
-  closes, run code), so a client that asks before a call can tell them apart.
+  closes, run code or a plugin), so a client that asks before a call can tell them apart.
 - **Waiting:** `get_operation` waits at most 30 seconds in one call, because clients commonly
   give up on a call after a minute. Calling it again waits more; the operation goes on either way.
 - **Cancelling:** calls are answered one at a time, in the order they came. A call that the client

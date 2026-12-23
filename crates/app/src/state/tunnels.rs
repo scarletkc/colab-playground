@@ -11,7 +11,9 @@ use std::{
 
 use colab_playground_core::{
     Error,
+    accounts::AccountId,
     backend::RuntimeRef,
+    plugins::ResolvedEndpoint,
     tunnel::{TunnelEvent, TunnelId, TunnelInfo, TunnelSpec, TunnelState},
 };
 use ely_gpui_component::{feedback::Toast, primitives::Severity};
@@ -51,7 +53,18 @@ impl ForwardForm {
 
 /// The address a forward is reached at on this computer.
 pub fn local_url(spec: &TunnelSpec) -> String {
-    format!("http://localhost:{}", spec.local_port)
+    port_url(spec.local_port)
+}
+
+fn port_url(local_port: u16) -> String {
+    format!("http://localhost:{local_port}")
+}
+
+/// The address a plugin's endpoint is reached at on this computer: through its forward, or
+/// without one, where the forward that a run opens for it would be.
+pub fn endpoint_url(endpoint: &ResolvedEndpoint, forward: Option<&TunnelInfo>) -> String {
+    let base = port_url(forward.map_or(endpoint.remote_port, |t| t.spec.local_port));
+    format!("{base}{}", endpoint.path.trim_end_matches('/'))
 }
 
 impl AppState {
@@ -73,6 +86,27 @@ impl AppState {
 
     pub fn tunnel(&self, id: TunnelId) -> Option<&TunnelInfo> {
         self.sessions.tunnels.get(&id)
+    }
+
+    /// The open forward to a port of `session` on `account`.
+    pub fn forward_to(
+        &self,
+        account: &AccountId,
+        session: &str,
+        remote_port: u16,
+    ) -> Option<&TunnelInfo> {
+        self.tunnels().find(|t| {
+            &t.spec.account == account
+                && t.spec.session == session
+                && t.spec.remote_port == remote_port
+                && !t.state.is_terminal()
+        })
+    }
+
+    /// The open forward that listens on a port of this computer.
+    pub(super) fn forward_on(&self, local_port: u16) -> Option<&TunnelInfo> {
+        self.tunnels()
+            .find(|t| t.spec.local_port == local_port && !t.state.is_terminal())
     }
 
     /// Opens the forward dialog for `target` (a named runtime on the active account).

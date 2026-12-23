@@ -43,12 +43,9 @@ The next steps keep the same footing: `ctl` asks the copy of the app that owns t
 works until the user allows control from the command line, and nothing changes until they also
 allow changes.
 
-- **More commands that change things:** run a plugin, on the footing the others have: a preview
-  unless `--yes` is given, and an operation id for one that waits on a backend call. A secret
-  reaches a command on standard input, never as an argument.
 - **What stays in the window:** signing in, removing an account, cancelling an auto-stop (it
-  loosens a cost guard), changing the defaults (the limits an agent works within), installing or
-  removing a plugin, and updating the app.
+  loosens a cost guard), changing the defaults (the limits an agent works within), installing,
+  removing or enabling a plugin, connecting Google Drive, and updating the app.
 - **Starting without a window:** the app as an owner in the background, for a computer nobody
   looks at. The app already keeps running behind its tray icon once its window is closed
   ([USAGE.md](USAGE.md#closing-the-window)), but it always starts with one, and it needs a desktop

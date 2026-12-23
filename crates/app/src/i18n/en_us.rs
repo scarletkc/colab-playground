@@ -122,7 +122,7 @@ pub(super) const MESSAGES: Messages = &[
     (SETTINGS_CONTROL_CHANGES_TITLE, "Also allow changes"),
     (
         SETTINGS_CONTROL_CHANGES_DESCRIPTION,
-        "Those programs can then start runtimes on the active account, extend or set their auto-stop, forward their ports and run code on them, stop runtimes on any saved account, refresh usage and switch between saved accounts. Code they run can change anything on its runtime. Runtimes use compute units until they stop. Your defaults and limits still apply, and only this window can change them.",
+        "Those programs can then start runtimes on the active account, extend or set their auto-stop, forward their ports and run code and plugins on them, stop runtimes on any saved account, refresh usage and switch between saved accounts. The code and plugins they run can change anything on their runtime. Runtimes use compute units until they stop. Your defaults and limits still apply, and only this window can change them.",
     ),
     (SETTINGS_CONTROL_PROGRAM_TITLE, "Program to run"),
     (
@@ -156,6 +156,14 @@ pub(super) const MESSAGES: Messages = &[
     (
         CTL_STOPPING_CODE_TOAST,
         "Stopping the code that runs on {name}, as asked from the command line",
+    ),
+    (
+        CTL_RUNNING_PLUGIN_TOAST,
+        "Running “{plugin}” on {name}, as asked from the command line",
+    ),
+    (
+        CTL_CANCELLING_PLUGIN_TOAST,
+        "Cancelling “{plugin}”, as asked from the command line",
     ),
     (
         CTL_EXTENDING_TOAST,

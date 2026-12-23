@@ -2,6 +2,7 @@
 //! builds a backend, starts a process or opens a window, so it cannot become an owner.
 
 use std::{
+    collections::BTreeMap,
     ffi::{OsStr, OsString},
     fmt, fs,
     io::{self, BufRead, BufReader, Read, Write},
@@ -20,8 +21,9 @@ use colab_playground_core::{
 
 use super::{
     CancelArgs, CloseForwardArgs, Code, Command, Endpoint, ExecArgs, ForwardArgs, MAX_CODE_BYTES,
-    OperationArgs, OperationState, PROTOCOL_VERSION, RefreshArgs, Request, Response, StartArgs,
-    SwitchAccountArgs, endpoint_file, kind_name, owner::ANSWER_TIMEOUT, state_dir,
+    OperationArgs, OperationState, PROTOCOL_VERSION, RefreshArgs, Request, Response, RunPluginArgs,
+    Secret, StartArgs, SwitchAccountArgs, endpoint_file, kind_name, owner::ANSWER_TIMEOUT,
+    state_dir,
 };
 use crate::backend::{BackendError, Build, resolve_flavor};
 use colab_playground_core::backend::CodeLanguage;
@@ -37,13 +39,16 @@ const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 /// one held open: the owner answers one connection at a time, and a client killed while it
 /// waits then leaves nothing behind.
 const WAIT_POLL: Duration = Duration::from_secs(1);
+/// The most `run-plugin` reads for its secrets, far above what tokens and passwords take.
+const MAX_SECRETS_BYTES: usize = 64 * 1024;
 
 /// The commands `ctl` offers, in the order its usage lists them.
-const COMMANDS: [&str; 15] = [
+const COMMANDS: [&str; 17] = [
     "status",
     "accounts",
     "sessions",
     "usage",
+    "plugins",
     "start",
     "stop",
     "extend",
@@ -55,12 +60,14 @@ const COMMANDS: [&str; 15] = [
     "operation",
     "cancel",
     "exec",
+    "run-plugin",
 ];
 const RUNTIME: &str = "a runtime: its session name, its name in the Colab CLI or its endpoint, as `sessions` lists them";
 const ACCOUNT: &str = "an account: its email or id, as `accounts` lists them";
 const LOCAL_PORT: &str = "the port on this computer that the forward listens on";
 const OPERATION_ID: &str = "the operation's id, as the command that began it answered";
 const CODE: &str = "code to run: --code <code>, or --file <path> (- for standard input)";
+const PLUGIN: &str = "a plugin: its id, as `plugins` lists them";
 
 // The values an argument takes, in words. A check says them when it refuses a value, and an MCP
 // tool says them where it describes the argument, so what a tool says it takes is what is checked.
@@ -82,7 +89,8 @@ pub(super) fn runtime_port_rule() -> String {
 
 /// What a command takes besides the backend flags, in the order its usage shows it. The MCP
 /// tool of each command takes the same arguments under the same names, with `_` for `-`, but
-/// for the flags of `exec` that a tool call has no use for (a file, a flag for a language); a
+/// for the flags of `exec` that a tool call has no use for (a file, a flag for a language) and
+/// those of `run-plugin` (one object holds its inputs, and a tool call carries no secret); a
 /// test in `mcp.rs` holds the two together.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Takes {
@@ -110,6 +118,18 @@ pub(super) fn takes(command: &str) -> Takes {
         "exec" => (
             runtime,
             &["--code", "--file", "--bash", "--account", "--yes"],
+        ),
+        "run-plugin" => (
+            Some(("plugin", PLUGIN)),
+            &[
+                "--input",
+                "--secret",
+                "--runtime",
+                "--account",
+                "--hardware",
+                "--name",
+                "--yes",
+            ],
         ),
         // The commands that read take nothing.
         _ => (None, &[]),
@@ -159,6 +179,18 @@ pub enum CtlError {
     },
     /// An argument that is not valid Unicode, as the operating system gave it.
     NotText(String),
+    /// A flag that only means something with another one.
+    Needs {
+        flag: &'static str,
+        needs: &'static str,
+    },
+    /// A flag that names the same input more than once.
+    GivenTwice {
+        flag: &'static str,
+        id: String,
+    },
+    /// Secrets on standard input that cannot be sent: why, without what was read.
+    UnusableSecrets(String),
 }
 
 impl fmt::Display for CtlError {
@@ -187,6 +219,11 @@ impl fmt::Display for CtlError {
                 "argument {arg:?} is not valid Unicode; a file at a path that is not can come on \
                  standard input, with --file -"
             ),
+            CtlError::Needs { flag, needs } => write!(f, "{flag} goes with {needs}"),
+            CtlError::GivenTwice { flag, id } => write!(f, "{flag} gives {id:?} more than once"),
+            CtlError::UnusableSecrets(reason) => {
+                write!(f, "standard input, one line for each --secret: {reason}")
+            }
         }
     }
 }
@@ -224,7 +261,7 @@ pub fn usage() -> String {
     let hardware = hardware_choices("|");
     format!(
         "usage: colab-playground ctl <command> {backends}
-  status | accounts | sessions | usage
+  status | accounts | sessions | usage | plugins
   start [--hardware <{hardware}>] [--name <name>] [--yes]
   stop <runtime> [--account <account>] [--yes]
   extend <runtime> [--account <account>] [--yes]
@@ -238,13 +275,18 @@ pub fn usage() -> String {
   cancel <id> [--yes]
   exec <runtime> (--code <code> | --file <path|->) [--bash]
        [--account <account>] [--yes]
+  run-plugin <plugin> [--input <id>=<value>]... [--secret <id>]...
+             [--runtime <runtime> [--account <account>] |
+              [--hardware <{hardware}>] [--name <name>]] [--yes]
 Prints the running Colab Playground's answer as one line of JSON. It must allow control from
 the command line (Settings); the commands that take --yes need it to allow changes too, and
 without --yes they change nothing and answer with what they would do. <runtime> is a session
 name, a name in the Colab CLI or an endpoint as `sessions` lists them (after --, for a name that
 starts with -), <account> an email or id as `accounts` lists them.
 A change answers with an operation <id>; a wait that runs out leaves the operation running.
-exec runs Python, or Bash with --bash."
+exec runs Python, or Bash with --bash.
+run-plugin runs <plugin>, an id as `plugins` lists them, on a new runtime or on --runtime. A
+secret input is never an argument: --secret names it, and its value is a line of standard input."
     )
 }
 
@@ -320,6 +362,32 @@ pub(super) fn check_health(flag: &'static str, value: &str) -> Result<(), CtlErr
     })
 }
 
+/// Whether a plugin goes on a runtime that is there or on a new one, never half of each. `names`
+/// is what the caller calls the runtime, the new one's hardware and name, and the account.
+pub(crate) fn check_run_target(
+    args: &RunPluginArgs,
+    names: [&'static str; 4],
+) -> Result<(), CtlError> {
+    let [runtime, hardware, name, account] = names;
+    if args.runtime.is_none() {
+        // A new runtime is on the active account, whatever else is asked.
+        return match args.account {
+            Some(_) => Err(CtlError::Needs {
+                flag: account,
+                needs: runtime,
+            }),
+            None => Ok(()),
+        };
+    }
+    if args.accelerator.is_some() {
+        return Err(CtlError::BothGiven(runtime, hardware));
+    }
+    if args.name.is_some() {
+        return Err(CtlError::BothGiven(runtime, name));
+    }
+    Ok(())
+}
+
 /// The code that [`check_code`] takes, in words.
 pub(super) fn code_rule() -> String {
     format!("at most {MAX_CODE_BYTES} bytes of text, not all blank")
@@ -375,6 +443,7 @@ pub fn parse_args<S: AsRef<str>>(
     let (mut hardware, mut name, mut account, mut wait) = (None, None, None, None);
     let (mut remote_port, mut local_port, mut health) = (None, None, None);
     let (mut code, mut file, mut bash) = (None, None, false);
+    let (mut runtime, mut inputs, mut secrets) = (None, Vec::new(), Vec::new());
     let mut rest = args.iter().map(AsRef::as_ref);
     while let Some(arg) = rest.next() {
         let (flag, inline) = match arg.split_once('=') {
@@ -404,6 +473,17 @@ pub fn parse_args<S: AsRef<str>>(
             ("--health", _) => value("--health", &mut health)?,
             ("--code", _) => value("--code", &mut code)?,
             ("--file", _) => value("--file", &mut file)?,
+            ("--runtime", _) => value("--runtime", &mut runtime)?,
+            ("--input", _) => {
+                let mut input = None;
+                value("--input", &mut input)?;
+                inputs.extend(input);
+            }
+            ("--secret", _) => {
+                let mut secret = None;
+                value("--secret", &mut secret)?;
+                secrets.extend(secret);
+            }
             ("--bash", None) => {
                 bash = true;
                 given.push("--bash");
@@ -457,6 +537,13 @@ pub fn parse_args<S: AsRef<str>>(
     if let Some(path) = health {
         check_health("--health", path)?;
     }
+    let inputs = check_inputs(&inputs)?;
+    if let Some(id) = twice(&secrets) {
+        return Err(CtlError::GivenTwice {
+            flag: "--secret",
+            id: id.to_owned(),
+        });
+    }
     if help {
         return Ok(None);
     }
@@ -470,8 +557,8 @@ pub fn parse_args<S: AsRef<str>>(
         ),
         None => None,
     };
-    // Before `exec` reads its code: a command line refused for its backend never waits on
-    // standard input.
+    // Before `exec` reads its code, or `run-plugin` its secrets: a command line refused for its
+    // backend never waits on standard input.
     let flavor = resolve_flavor(&backends, env, build).map_err(CtlError::Backend)?;
     let runtime_args = |runtime| super::RuntimeArgs {
         runtime,
@@ -517,6 +604,23 @@ pub fn parse_args<S: AsRef<str>>(
             code: load_code(code, file)?,
             yes,
         }),
+        ("run-plugin", Some(plugin)) => {
+            let mut args = RunPluginArgs {
+                plugin,
+                inputs,
+                secrets: BTreeMap::new(),
+                runtime: runtime.map(str::to_owned),
+                account: account.map(str::to_owned),
+                accelerator,
+                name: name.map(str::to_owned),
+                yes,
+            };
+            check_run_target(&args, ["--runtime", "--hardware", "--name", "--account"])?;
+            if !secrets.is_empty() {
+                args.secrets = read_secrets(&secrets, io::stdin().lock())?;
+            }
+            Command::RunPlugin(args)
+        }
         (read, _) => Command::READ
             .into_iter()
             .find(|known| known.name() == read)
@@ -527,6 +631,67 @@ pub fn parse_args<S: AsRef<str>>(
         flavor,
         wait,
     }))
+}
+
+/// The first of `ids` that is there more than once.
+fn twice<'a>(ids: &[&'a str]) -> Option<&'a str> {
+    ids.iter()
+        .enumerate()
+        .find(|(at, id)| ids[..*at].contains(id))
+        .map(|(_, id)| *id)
+}
+
+/// The inputs of `--input <id>=<value>`, each given once: the last of two would hide the other.
+fn check_inputs(given: &[&str]) -> Result<BTreeMap<String, String>, CtlError> {
+    let mut inputs = BTreeMap::new();
+    for pair in given {
+        let (id, value) = pair
+            .split_once('=')
+            .filter(|(id, _)| !id.is_empty())
+            .ok_or_else(|| CtlError::InvalidValue {
+                flag: "--input",
+                value: (*pair).to_owned(),
+                expected: "an input's id and its value, such as port=8001".to_owned(),
+            })?;
+        if inputs.insert(id.to_owned(), value.to_owned()).is_some() {
+            return Err(CtlError::GivenTwice {
+                flag: "--input",
+                id: id.to_owned(),
+            });
+        }
+    }
+    Ok(inputs)
+}
+
+/// The values of the secret inputs `ids`, one line of `reader` for each, in their order. A
+/// command line shows in the shell's history and to other programs on this computer.
+fn read_secrets(ids: &[&str], reader: impl Read) -> Result<BTreeMap<String, Secret>, CtlError> {
+    let unusable = |reason: String| CtlError::UnusableSecrets(reason);
+    let mut bytes = Vec::new();
+    reader
+        .take(MAX_SECRETS_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| unusable(error.to_string()))?;
+    if bytes.len() > MAX_SECRETS_BYTES {
+        return Err(unusable(format!("more than {MAX_SECRETS_BYTES} bytes")));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| unusable("not UTF-8 text".to_owned()))?;
+    // Without the spaces around it, as the window's form takes a value.
+    let lines: Vec<&str> = text.trim_end().lines().map(str::trim).collect();
+    if lines.len() != ids.len() {
+        return Err(unusable(format!(
+            "{} given for {}",
+            lines.len(),
+            ids.join(", ")
+        )));
+    }
+    ids.iter()
+        .zip(lines)
+        .map(|(id, line)| match line {
+            "" => Err(unusable(format!("the one for {id} is blank"))),
+            line => Ok(((*id).to_owned(), Secret::new(line))),
+        })
+        .collect()
 }
 
 /// The code `exec` runs: the text of `--code`, or what the file `--file` names holds (`-`:
@@ -782,7 +947,8 @@ mod tests {
         backend::{BackendError, Build},
         control::{
             CancelArgs, CloseForwardArgs, Code, Command, ExtendArgs, ForwardArgs, OperationArgs,
-            RefreshArgs, Response, SetAutoStopArgs, StartArgs, StopArgs, SwitchAccountArgs, listen,
+            RefreshArgs, Response, RunPluginArgs, SetAutoStopArgs, StartArgs, StopArgs,
+            SwitchAccountArgs, listen,
         },
     };
 
@@ -1387,6 +1553,156 @@ mod tests {
             !dir.path().join("control-mock.lock").exists(),
             "ctl takes no lock"
         );
+    }
+
+    #[test]
+    fn running_a_plugin_takes_its_inputs_and_where_to_run() {
+        let inputs = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(id, value)| ((*id).to_owned(), (*value).to_owned()))
+                .collect()
+        };
+        assert_eq!(command(&["plugins"]), Command::Plugins);
+        assert_eq!(
+            command(&["run-plugin", "llama-cpp"]),
+            Command::RunPlugin(RunPluginArgs {
+                plugin: "llama-cpp".into(),
+                ..RunPluginArgs::default()
+            }),
+            "a preview: the app says which input is missing"
+        );
+        assert_eq!(
+            command(&[
+                "run-plugin",
+                "llama-cpp",
+                "--input",
+                "repo=unsloth/Qwen3-0.6B-GGUF",
+                "--input=extra_args=--temp=0.6",
+                "--input",
+                "quant=",
+                "--hardware",
+                "l4",
+                "--name=chat-1",
+                "--yes"
+            ]),
+            Command::RunPlugin(RunPluginArgs {
+                plugin: "llama-cpp".into(),
+                inputs: inputs(&[
+                    ("repo", "unsloth/Qwen3-0.6B-GGUF"),
+                    ("extra_args", "--temp=0.6"),
+                    ("quant", ""),
+                ]),
+                accelerator: Some(Accelerator::L4),
+                name: Some("chat-1".into()),
+                yes: true,
+                ..RunPluginArgs::default()
+            }),
+            "only the first = ends the id"
+        );
+        assert_eq!(
+            command(&[
+                "run-plugin",
+                "notebook-job",
+                "--runtime",
+                "t4-91c2",
+                "--account",
+                "ada@example.com"
+            ]),
+            Command::RunPlugin(RunPluginArgs {
+                plugin: "notebook-job".into(),
+                runtime: Some("t4-91c2".into()),
+                account: Some("ada@example.com".into()),
+                ..RunPluginArgs::default()
+            })
+        );
+
+        for (args, refused) in [
+            (vec!["--input", "port"], "--input \"port\" is not"),
+            (vec!["--input", "=8001"], "--input \"=8001\" is not"),
+            (
+                vec!["--input", "port=1", "--input", "port=2"],
+                "--input gives \"port\" more than once",
+            ),
+            (
+                vec!["--secret", "api_key", "--secret", "api_key"],
+                "--secret gives \"api_key\" more than once",
+            ),
+            (vec!["--secret"], "--secret needs a value"),
+            (
+                vec!["--runtime", "t4-91c2", "--hardware", "T4"],
+                "give --runtime or --hardware, not both",
+            ),
+            (
+                vec!["--runtime", "t4-91c2", "--name", "chat-1"],
+                "give --runtime or --name, not both",
+            ),
+            (
+                vec!["--account", "ada@example.com"],
+                "--account goes with --runtime",
+            ),
+            (vec!["--hardware", "B200"], "--hardware \"B200\" is not"),
+            (vec!["--drive"], "unknown argument \"--drive\""),
+        ] {
+            let line: Vec<&str> = ["run-plugin", "llama-cpp"]
+                .into_iter()
+                .chain(args)
+                .collect();
+            let error = parsed(&line).expect_err("refused").to_string();
+            assert!(error.contains(refused), "{line:?}: {error}");
+        }
+        assert!(matches!(
+            parsed(&["run-plugin", "--yes"]),
+            Err(CtlError::MissingTarget {
+                command: "run-plugin",
+                ..
+            })
+        ));
+        assert_eq!(
+            parsed(&["start", "--input", "port=8001"]),
+            Err(CtlError::NotForCommand {
+                flag: "--input",
+                command: "start"
+            })
+        );
+    }
+
+    #[test]
+    fn secrets_come_one_to_a_line_and_are_never_shown() {
+        use super::{MAX_SECRETS_BYTES, Secret, read_secrets};
+
+        let read = |ids: &[&str], text: &[u8]| read_secrets(ids, text);
+        let one = read(&["api_key"], b"sk-1\r\n").expect("one line");
+        assert_eq!(one["api_key"], Secret::new("sk-1"));
+        let two = read(&["api_key", "hf_token"], b" sk-1 \nhf-2").expect("two lines");
+        assert_eq!(two["api_key"], Secret::new("sk-1"), "as the form trims it");
+        assert_eq!(
+            two["hf_token"],
+            Secret::new("hf-2"),
+            "in the order of the ids"
+        );
+        let shown = format!("{two:?}");
+        assert!(
+            !shown.contains("sk-1") && !shown.contains("hf-2"),
+            "{shown}"
+        );
+
+        for (ids, text) in [
+            (vec!["api_key"], b"".to_vec()),
+            (vec!["api_key"], b"\n\n".to_vec()),
+            (vec!["api_key"], b"sk-1\nsk-2\n".to_vec()),
+            (vec!["api_key", "hf_token"], b"sk-1\n".to_vec()),
+            (vec!["api_key", "hf_token"], b"\nsk-1\n".to_vec()),
+            (vec!["api_key"], b"sk-1\xff".to_vec()),
+            (vec!["api_key"], [b's'; MAX_SECRETS_BYTES + 1].to_vec()),
+        ] {
+            let error = read(&ids, &text).expect_err("refused").to_string();
+            assert!(error.contains("--secret"), "{error}");
+            assert!(
+                !error.contains("sk-"),
+                "says why, never what was read: {error}"
+            );
+        }
     }
 
     #[test]

@@ -29,7 +29,7 @@ use gpui::{
 use crate::{
     format,
     i18n::{keys, tr, tr_args},
-    state::{AppState, DriveProgress, Load, Op, PluginRun, RunPhase},
+    state::{AppState, DriveProgress, Load, Op, PluginRun, RunPhase, endpoint_url},
     ui::{
         error_view, metrics,
         page::Page,
@@ -448,15 +448,10 @@ fn endpoint_card(
     let theme = cx.theme();
     let tag = state.language().tag();
     let label = endpoint.label.get(tag).unwrap_or(&endpoint.id).to_owned();
-    let tunnel = state.tunnels().find(|t| {
-        t.spec.account == outcome.account
-            && t.spec.session == outcome.session
-            && t.spec.remote_port == endpoint.remote_port
-            && !t.state.is_terminal()
-    });
+    let tunnel = state.forward_to(&outcome.account, &outcome.session, endpoint.remote_port);
     let local_port = tunnel.map_or(endpoint.remote_port, |t| t.spec.local_port);
     let base = format!("http://localhost:{local_port}");
-    let url = format!("{base}{}", endpoint.path.trim_end_matches('/'));
+    let url = endpoint_url(endpoint, tunnel);
     let open = tunnel.is_some_and(|t| t.state == TunnelState::Up);
     let health = match tunnel {
         None => Badge::new(tr(cx, keys::ENDPOINT_NOT_FORWARDED)),

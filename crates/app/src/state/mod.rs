@@ -62,7 +62,7 @@ pub use runs::{
     RunLog, RunPhase, TargetLost,
 };
 pub use sessions::{EndReason, Ended, StopPrompt, runtime_label};
-pub use tunnels::{FORWARD_START_PORT, ForwardForm, local_url};
+pub use tunnels::{FORWARD_START_PORT, ForwardForm, endpoint_url, local_url};
 pub use updates::{UPDATE_INTERVAL, UpdateCheck, UpdatePhase, UpdatePrompt, is_newer};
 pub use usage::{
     POLL_CHECK, UsageSummary, is_stale as usage_is_stale, stale_note as usage_stale_note, summarize,
