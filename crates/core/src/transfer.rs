@@ -274,18 +274,25 @@ pub(crate) fn growing_name(transfer: &str) -> String {
     format!(".{transfer}.part")
 }
 
-/// The files that a backend's downloads are still growing. Quitting the app ends its process
-/// without waiting for them, so whoever quits removes them.
+/// What the downloads of a backend share.
 #[derive(Debug, Default)]
-pub(crate) struct Unfinished(Mutex<BTreeSet<PathBuf>>);
+pub(crate) struct Downloads {
+    /// The files they are still growing. Quitting the app ends its process without waiting for
+    /// them, so whoever quits removes them.
+    unfinished: Mutex<BTreeSet<PathBuf>>,
+    /// Held while a file takes its place, so that no other one replaces the name it has claimed.
+    placing: Mutex<()>,
+}
 
-impl Unfinished {
-    fn files(&self) -> MutexGuard<'_, BTreeSet<PathBuf>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+impl Downloads {
+    fn unfinished(&self) -> MutexGuard<'_, BTreeSet<PathBuf>> {
+        self.unfinished
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn remove_all(&self) {
-        let files = std::mem::take(&mut *self.files());
+    pub(crate) fn remove_unfinished(&self) {
+        let files = std::mem::take(&mut *self.unfinished());
         for file in files {
             let _ = fs::remove_file(file);
         }
@@ -294,7 +301,7 @@ impl Unfinished {
 
 /// A file on this computer that is being written.
 pub(crate) struct Destination<'a> {
-    unfinished: &'a Unfinished,
+    downloads: &'a Downloads,
     path: PathBuf,
     growing: PathBuf,
     /// `None` once it is written.
@@ -310,7 +317,7 @@ impl Destination<'_> {
         path: &Path,
         overwrite: bool,
         transfer: &str,
-        unfinished: &'a Unfinished,
+        downloads: &'a Downloads,
     ) -> Result<Destination<'a>> {
         replaces(path, overwrite)?;
         let folder = folder_of(path)?;
@@ -320,16 +327,15 @@ impl Destination<'_> {
             .create_new(true)
             .open(&growing)
             .map_err(|error| local_error(folder, &error))?;
-        // Before anything is in it: a file only its owner may read stays that way throughout. One
-        // that nobody may write to waits for the end, as Windows would not remove it.
-        if let Ok(permissions) = fs::metadata(path).map(|found| found.permissions())
-            && !permissions.readonly()
-        {
-            let _ = file.set_permissions(permissions);
+        // Before anything is in it: a file only its owner may read stays that way throughout.
+        // Windows keeps no such thing in what the standard library calls permissions.
+        #[cfg(unix)]
+        if let Ok(replaced) = fs::metadata(path) {
+            let _ = file.set_permissions(replaced.permissions());
         }
-        unfinished.files().insert(growing.clone());
+        downloads.unfinished().insert(growing.clone());
         Ok(Destination {
-            unfinished,
+            downloads,
             path: path.to_owned(),
             growing,
             file: Some(file),
@@ -350,15 +356,19 @@ impl Destination<'_> {
 
     /// Puts the file in its place and tells its SHA-256.
     pub(crate) fn finish(mut self) -> Result<String> {
-        // Asked again: a transfer can take long enough for a file to appear there.
-        replaces(&self.path, self.overwrite)?;
-        let replaced = fs::metadata(&self.path).map(|found| found.permissions());
         let failed = |error| local_error(&self.path, &error);
         if let Some(file) = self.file.take() {
             file.sync_all().map_err(failed)?;
         }
-        // Taking the name fails when something has it, another download included, where a rename
-        // would replace it.
+        let downloads = self.downloads;
+        let _placing = downloads
+            .placing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // Asked again: a transfer can take long enough for a file to appear there.
+        replaces(&self.path, self.overwrite)?;
+        let replaced = fs::metadata(&self.path).map(|found| found.permissions());
+        // Taking the name fails when something has it, where a rename would replace it.
         if !self.overwrite {
             File::create_new(&self.path).map_err(|error| match error.kind() {
                 io::ErrorKind::AlreadyExists => problem(ErrorKind::FileExists, self.path.display()),
@@ -386,15 +396,14 @@ impl Drop for Destination<'_> {
         if !self.in_place {
             let _ = fs::remove_file(&self.growing);
         }
-        self.unfinished.files().remove(&self.growing);
+        self.downloads.unfinished().remove(&self.growing);
     }
 }
 
 // ---- the runtime's side: code run there with `colab exec`, given everything by its environment
 //
 // Each prints an object: `problem` in it says why nothing more was done. Only the last call of
-// an upload touches the destination. Every other one can be sent again after an answer that got
-// lost, as it starts from the state the call before it left.
+// an upload touches the destination. Every one can be sent again after an answer that got lost.
 
 /// The transfer's own folder on the runtime. Its name is not hidden, since Jupyter refuses a
 /// path with a hidden folder in it.
@@ -482,9 +491,15 @@ print("__CPG_RESULT__ " + json.dumps(_r))
 
 /// Puts the whole file in its place, in one step also where that is on another disk. Without
 /// `CPG_FILE_OVERWRITE` the name is claimed first, which fails when something has it: what came
-/// there since the last look is not replaced.
+/// there since the last look is not replaced. Nor can another upload take the claimed name: the
+/// runtime's kernel runs one call at a time.
+///
+/// Its folder goes only once the file is in its place, which is how a call after an answer that
+/// got lost knows.
 pub(crate) const PLACE_UPLOAD: &str = r#"import json, os, shutil
 def _cpg_place(stage, path, size, overwrite):
+    if not os.path.isdir(stage) and os.path.isfile(path) and os.path.getsize(path) == size:
+        return {}
     whole, folder = os.path.join(stage, "whole"), os.path.dirname(path)
     if os.path.getsize(whole) != size:
         return {"problem": "failed", "detail": "%d of %d bytes arrived" % (os.path.getsize(whole), size)}
@@ -874,9 +889,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("out.bin");
         let left = || fs::read_dir(dir.path()).unwrap().count();
-        let unfinished = Unfinished::default();
+        let downloads = Downloads::default();
         let create = |path: &Path, overwrite, transfer| {
-            Destination::create(path, overwrite, transfer, &unfinished)
+            Destination::create(path, overwrite, transfer, &downloads)
         };
 
         let mut copy = create(&path, false, "t1").unwrap();
@@ -922,7 +937,7 @@ mod tests {
         let mut growing = create(&dir.path().join("quit.bin"), false, "t10").unwrap();
         growing.write(b"half").unwrap();
         assert_eq!(left(), before + 1);
-        unfinished.remove_all();
+        downloads.remove_unfinished();
         assert_eq!(left(), before);
         assert!(growing.finish().is_err());
         assert_eq!(left(), before);
@@ -931,6 +946,27 @@ mod tests {
         assert!(nowhere.err().unwrap().is(ErrorKind::FileNotFound));
         let folder = create(dir.path(), true, "t7");
         assert!(folder.err().unwrap().is(ErrorKind::NotAFile));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_grows_for_those_who_may_read_the_one_it_replaces() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("private");
+        let mode_of = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let downloads = Downloads::default();
+        for mode in [0o600, 0o400] {
+            let _ = fs::remove_file(&path);
+            fs::write(&path, b"old").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            let mut copy = Destination::create(&path, true, "t", &downloads).unwrap();
+            copy.write(b"new").unwrap();
+            assert_eq!(mode_of(&dir.path().join(growing_name("t"))), mode);
+            copy.finish().unwrap();
+            assert_eq!(fs::read(&path).unwrap(), b"new");
+            assert_eq!(mode_of(&path), mode);
+        }
     }
 
     #[cfg(unix)]

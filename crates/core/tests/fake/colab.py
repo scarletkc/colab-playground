@@ -358,7 +358,13 @@ def cmd_exec(state_path, args):
         fc.save_server(s)
         record_history(session, code, None)
         return 1
+    lost = "_cpg_place" in code and s["knobs"]["place_answers_lost"] > 0
+    if lost:
+        s["knobs"]["place_answers_lost"] -= 1
     fc.save_server(s)
+    if lost:
+        err("RuntimeError: Connection was lost.")
+        return 1
     if result is not None:
         out(MARK + json.dumps(result))
     record_history(session, code, result)

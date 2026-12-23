@@ -722,7 +722,7 @@ impl Backend for MockBackend {
     }
 
     fn remove_unfinished_downloads(&self) {
-        self.unfinished.remove_all();
+        self.downloads.remove_unfinished();
     }
 
     fn run_plugin(

@@ -140,6 +140,12 @@ fn a_file_goes_to_a_runtime_and_comes_back(cx: &mut TestAppContext) {
         fs::read_to_string(back.join("in.csv")).expect("the copy"),
         "a,b\n"
     );
+
+    let other = copy(
+        &mut app,
+        upload(&file, Some("./sample_data/../b.csv"), true),
+    );
+    assert_eq!(other["remote_path"], "/content/b.csv", "{other}");
     assert_eq!(
         refusal(ask(&mut app, cancel(&id, true))),
         Code::OperationEnded
@@ -216,6 +222,11 @@ fn what_cannot_be_copied_is_refused(cx: &mut TestAppContext) {
         });
         assert_eq!(refusal(ask(&mut app, elsewhere)), Code::AccountNotActive);
     }
+    let named_as_folder = dir.path().join("sample_data");
+    fs::write(&named_as_folder, "a").expect("a file");
+    let folder = copy(&mut app, replacing(upload(&named_as_folder, None, true)));
+    assert_eq!(folder["error"]["kind"], "not_a_file", "{folder}");
+    fs::remove_file(&named_as_folder).expect("removed");
     let missing = copy(&mut app, download("none.csv", dir.path(), true));
     assert_eq!(missing["state"], "failed");
     assert_eq!(missing["error"]["kind"], "file_not_found");

@@ -4091,6 +4091,31 @@ fn a_file_that_appears_during_a_copy_is_not_replaced() {
     assert_eq!(leftovers(&f.root), Vec::<PathBuf>::new());
 }
 
+#[test]
+fn an_upload_is_not_called_failed_when_only_its_last_answer_got_lost() {
+    let (f, target, vm, here) = with_files();
+    let file = here.join("in.csv");
+    std::fs::write(&file, "new").unwrap();
+    std::fs::write(vm.join("content/old.csv"), "old").unwrap();
+    for up in [
+        file_to(&file, "/content/new.csv"),
+        replacing(file_to(&file, "/content/old.csv")),
+    ] {
+        f.knob("place_answers_lost", json!(2));
+        assert_eq!(copy(&f, &target, &up).0.unwrap().remote, up.remote);
+        let there = vm.join(up.remote.trim_start_matches('/'));
+        assert_eq!(std::fs::read(there).unwrap(), b"new");
+    }
+
+    f.knob("place_answers_lost", json!(100));
+    let up = file_to(&file, "/content/unknown.csv");
+    let error = copy(&f, &target, &up).0.unwrap_err();
+    assert!(error.is(ErrorKind::ConnectionLost), "{error:?}");
+    assert!(error.detail.contains("may be in its place"), "{error:?}");
+    assert!(vm.join("content/unknown.csv").exists());
+    assert_eq!(leftovers(&f.root), Vec::<PathBuf>::new());
+}
+
 /// A mounted Google Drive is one.
 #[test]
 fn a_file_goes_to_another_disk_of_the_runtime() {

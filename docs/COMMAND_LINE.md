@@ -318,19 +318,23 @@ app, signs in or runs `colab`.
     `--overwrite` is given, also one that appears there during the copy. It is replaced in one
     step, once the new one has arrived whole, and the new one gets its permissions; until then,
     and after a failure or a cancel, it stays as it was. A folder that is missing is not made.
-  - **Folders** are not copied (`not_a_file`). Pack one into an archive first, on the runtime with
-    `exec`, and copy that.
+  - **Folders** are not copied (`not_a_file`). Pack one into an archive first and copy that: for a
+    download, `exec` can pack it on the runtime.
   - **Size:** no limit but the free disk space. A file goes in parts, each checked by its SHA-256
     and sent up to 3 times before the copy fails. The runtime's own disk needs room for up to
     128 MiB of parts, and in an upload for the file too, also when it goes to a mounted Google
-    Drive. A file larger than one part (8 MiB up, 128 MiB down) that changes while it is copied
-    fails the copy.
+    Drive. A file that changes while it is copied fails the copy when it is larger than 8 MiB (an
+    upload) or 128 MiB (a download).
   - **Which files:** `ctl` runs as you, so it can copy any file on this computer that you can
     read, and write wherever you can. The MCP server is
     [held to one folder](#control-from-an-mcp-client).
   - **Until it is done:** the copy goes on when `ctl` is stopped, and fails when the runtime stops,
-    the account is switched (`account_not_active`) or the app quits. After the last two, the
-    parts it had on the runtime stay in its `/tmp` until the runtime ends.
+    the account is switched (`account_not_active`) or the app quits before all of the file has
+    arrived. After the last two, the parts it had on the runtime stay in its `/tmp` until the
+    runtime ends. An upload to a mounted Google Drive whose runtime ends in the last step can
+    leave a hidden `.colab-playground-file-….part` there. If the connection is lost for good in
+    that step, the operation ends `failed` and its error says that the file may be in its place
+    all the same.
 
   The preview holds `runtime` (as in `sessions`), `local_path`, `remote_path` (for an upload to a
   folder, that folder), `bytes` (`null` for a download), `replaces_file` (whether a file is at the

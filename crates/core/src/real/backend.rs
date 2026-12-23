@@ -777,7 +777,7 @@ impl Backend for RealBackend {
     }
 
     fn remove_unfinished_downloads(&self) {
-        self.inner.unfinished.remove_all();
+        self.inner.downloads.remove_unfinished();
     }
 
     fn run_plugin(

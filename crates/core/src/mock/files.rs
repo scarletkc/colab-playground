@@ -25,6 +25,21 @@ fn folder_of(path: &str) -> &str {
     }
 }
 
+/// `path` without `.` and `..`. There are no links here, so what it says is where it leads.
+fn resolved(path: &str) -> String {
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    format!("/{}", parts.join("/"))
+}
+
 impl World {
     fn file(&self, endpoint: &str, path: &str) -> Option<Vec<u8>> {
         let kept = self.files.get(&(endpoint.to_owned(), path.to_owned()));
@@ -70,10 +85,7 @@ impl MockBackend {
         let problem = |kind, path: &str| Err(Error::new(kind).with("path", path));
         let is_folder = |path: &str| FOLDERS.contains(&path);
         let folder_meant = file.remote.ends_with('/');
-        let mut remote = file.remote.trim_end_matches('/').to_owned();
-        if remote.is_empty() {
-            remote.push('/');
-        }
+        let mut remote = resolved(&file.remote);
         match file.direction {
             Direction::Upload => {
                 let mut source = Source::open(&file.local)?;
@@ -83,6 +95,9 @@ impl MockBackend {
                     let name = file.local.file_name().unwrap_or_default();
                     let folder = remote.trim_end_matches('/');
                     remote = format!("{folder}/{}", name.to_string_lossy());
+                    if is_folder(&remote) {
+                        return problem(ErrorKind::NotAFile, &remote);
+                    }
                 } else if folder_meant {
                     return problem(ErrorKind::FileNotFound, &remote);
                 }
@@ -119,7 +134,7 @@ impl MockBackend {
             Direction::Download => {
                 let id = crate::backend::make_run_id("mock-file");
                 let mut copy =
-                    Destination::create(&file.local, file.overwrite, &id, &self.unfinished)?;
+                    Destination::create(&file.local, file.overwrite, &id, &self.downloads)?;
                 step()?;
                 if is_folder(&remote) {
                     return problem(ErrorKind::NotAFile, &remote);

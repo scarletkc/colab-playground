@@ -210,17 +210,27 @@ impl Transfer<'_> {
         }
         let sha256 = source.finish()?;
         cancel.commit()?;
-        // Sent once: when only its answer got lost, the file is in its place, and sending it
-        // again would find that file in the way.
-        self.run(
-            PLACE_UPLOAD,
-            vec![
-                (ENV_PATH, remote.clone()),
-                (ENV_SIZE, bytes.to_string()),
-                (ENV_OVERWRITE, overwrite),
-            ],
-            cancel,
-        )?;
+        self.retrying(passes, cancel, || {
+            self.run(
+                PLACE_UPLOAD,
+                vec![
+                    (ENV_PATH, remote.clone()),
+                    (ENV_SIZE, bytes.to_string()),
+                    (ENV_OVERWRITE, overwrite.clone()),
+                ],
+                cancel,
+            )
+        })
+        .map_err(|error| {
+            if !passes(&error) {
+                return error;
+            }
+            let detail = format!(
+                "the file may be in its place all the same: {}",
+                error.detail
+            );
+            error.detail(detail)
+        })?;
         Ok(TransferOutcome {
             remote,
             bytes,
@@ -230,12 +240,8 @@ impl Transfer<'_> {
 
     fn download(&self, file: &FileTransfer, cancel: &CancelToken) -> Result<TransferOutcome> {
         // First, so that nothing is read on the runtime for a destination that is refused.
-        let mut copy = Destination::create(
-            &file.local,
-            file.overwrite,
-            &self.id,
-            &self.inner.unfinished,
-        )?;
+        let mut copy =
+            Destination::create(&file.local, file.overwrite, &self.id, &self.inner.downloads)?;
         // The CLI makes no folder, and writes over this file with the owner-only mode it has.
         self.inner.fs().write(&self.scratch, b"", cancel)?;
         let (mut transferred, mut stamp) = (0, String::new());

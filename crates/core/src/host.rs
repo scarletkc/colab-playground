@@ -1396,6 +1396,11 @@ impl LineDecoder {
 
     fn push(&mut self, bytes: &[u8], out: &mut Vec<String>) {
         self.pending.extend_from_slice(bytes);
+        // Nothing ends here, and looking through all of a long line again for each piece of it
+        // would take minutes for a file that comes as one.
+        if self.utf16 != Some(true) && !bytes.contains(&b'\n') {
+            return;
+        }
         if self.utf16.is_none() {
             self.utf16 = detect_utf16(&self.pending);
         }
@@ -1426,7 +1431,8 @@ impl LineDecoder {
         if self.pending.is_empty() {
             return None;
         }
-        Some(decode_line(&self.pending, self.utf16.unwrap_or(false)))
+        let utf16 = self.utf16.or_else(|| detect_utf16(&self.pending));
+        Some(decode_line(&self.pending, utf16.unwrap_or(false)))
     }
 }
 
@@ -2001,6 +2007,9 @@ mod tests {
         let mut with_bom = vec![0xff, 0xfe];
         with_bom.extend(utf16le("Ubuntu\r\n"));
         assert_eq!(decode_all(true, &with_bom, 4096), ["Ubuntu"]);
+        for chunk in [1, 2, 3, 4096] {
+            assert_eq!(decode_all(true, &utf16le("Ubuntu"), chunk), ["Ubuntu"]);
+        }
     }
 
     #[test]
@@ -2010,6 +2019,15 @@ mod tests {
         decoder.push(b"\x1eCPG-PGID 1234\nerr", &mut lines);
         assert_eq!(lines, ["\x1eCPG-PGID 1234"]);
         assert_eq!(decoder.finish().as_deref(), Some("err"));
+    }
+
+    #[test]
+    fn a_line_as_long_as_a_file_is_put_together_from_its_pieces() {
+        // It would take minutes if the whole line were looked through again for each piece.
+        let line = "a".repeat(16 * 1024 * 1024);
+        let bytes = format!("{line}\nend\n");
+        let lines = decode_all(true, bytes.as_bytes(), 8192);
+        assert!(lines == [line.as_str(), "end"]);
     }
 
     #[test]
