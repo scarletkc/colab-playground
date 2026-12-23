@@ -409,6 +409,8 @@ pub(crate) const ENV_PATH: &str = "CPG_FILE_PATH";
 pub(crate) const ENV_NAME: &str = "CPG_FILE_NAME";
 /// The size of the whole file.
 pub(crate) const ENV_SIZE: &str = "CPG_FILE_SIZE";
+/// The SHA-256 of the whole file.
+pub(crate) const ENV_SHA256: &str = "CPG_FILE_SHA256";
 /// `1`: a file that is at the destination is replaced.
 pub(crate) const ENV_OVERWRITE: &str = "CPG_FILE_OVERWRITE";
 /// Where in the file the parts of this call start.
@@ -490,11 +492,17 @@ print("__CPG_RESULT__ " + json.dumps(_r))
 /// there since the last look is not replaced. Nor can another upload take the claimed name: the
 /// runtime's kernel runs one call at a time.
 ///
-/// Its folder goes only once the file is in its place, which is how a call after an answer that
-/// got lost knows.
-pub(crate) const PLACE_UPLOAD: &str = r#"import json, os, shutil
-def _cpg_place(stage, path, size, overwrite):
-    if not os.path.isdir(stage) and os.path.isfile(path) and os.path.getsize(path) == size:
+/// Its folder goes only once the file is in its place. A call after an answer that got lost knows
+/// by that, and by what the file there holds: something else may have emptied `/tmp`.
+pub(crate) const PLACE_UPLOAD: &str = r#"import hashlib, json, os, shutil
+def _cpg_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as file:
+        for data in iter(lambda: file.read(64 * 1024 * 1024), b""):
+            digest.update(data)
+    return digest.hexdigest()
+def _cpg_place(stage, path, size, sha256, overwrite):
+    if not os.path.isdir(stage) and os.path.isfile(path) and _cpg_sha256(path) == sha256:
         return {}
     whole, folder = os.path.join(stage, "whole"), os.path.dirname(path)
     if os.path.getsize(whole) != size:
@@ -540,7 +548,8 @@ def _cpg_place(stage, path, size, overwrite):
     return {}
 try:
     _r = _cpg_place(os.environ.pop("CPG_FILE_STAGE"), os.environ.pop("CPG_FILE_PATH"),
-                    int(os.environ.pop("CPG_FILE_SIZE")), os.environ.pop("CPG_FILE_OVERWRITE") == "1")
+                    int(os.environ.pop("CPG_FILE_SIZE")), os.environ.pop("CPG_FILE_SHA256"),
+                    os.environ.pop("CPG_FILE_OVERWRITE") == "1")
 except OSError as _e:
     _r = {"problem": "failed", "detail": str(_e)}
 print("__CPG_RESULT__ " + json.dumps(_r))

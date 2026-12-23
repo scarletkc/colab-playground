@@ -216,6 +216,7 @@ impl Transfer<'_> {
                 vec![
                     (ENV_PATH, remote.clone()),
                     (ENV_SIZE, bytes.to_string()),
+                    (ENV_SHA256, sha256.clone()),
                     (ENV_OVERWRITE, overwrite.clone()),
                 ],
                 cancel,
