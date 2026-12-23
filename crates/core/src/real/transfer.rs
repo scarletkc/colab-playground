@@ -210,8 +210,10 @@ impl Transfer<'_> {
         }
         let sha256 = source.finish()?;
         cancel.commit()?;
+        // Once an answer got lost, no later failure tells whether the file is in its place.
+        let mut lost = false;
         self.retrying(passes, cancel, || {
-            self.run(
+            let placed = self.run(
                 PLACE_UPLOAD,
                 vec![
                     (ENV_PATH, remote.clone()),
@@ -220,10 +222,12 @@ impl Transfer<'_> {
                     (ENV_OVERWRITE, overwrite.clone()),
                 ],
                 cancel,
-            )
+            );
+            lost |= placed.as_ref().is_err_and(passes);
+            placed
         })
         .map_err(|error| {
-            if !passes(&error) {
+            if !lost {
                 return error;
             }
             let detail = format!(

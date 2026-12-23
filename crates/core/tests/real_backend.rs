@@ -4107,12 +4107,19 @@ fn an_upload_is_not_called_failed_when_only_its_last_answer_got_lost() {
         assert_eq!(std::fs::read(there).unwrap(), b"new");
     }
 
-    f.knob("place_answers_lost", json!(100));
-    let up = file_to(&file, "/content/unknown.csv");
-    let error = copy(&f, &target, &up).0.unwrap_err();
-    assert!(error.is(ErrorKind::ConnectionLost), "{error:?}");
-    assert!(error.detail.contains("may be in its place"), "{error:?}");
-    assert!(vm.join("content/unknown.csv").exists());
+    // Whatever ends the attempts, the first of them may have done it.
+    for (name, runtime_ends, kind) in [
+        ("lost.csv", false, ErrorKind::ConnectionLost),
+        ("ended.csv", true, ErrorKind::SessionGone),
+    ] {
+        f.knob("place_answers_lost", json!(100));
+        f.knob("place_ends_runtime", json!(runtime_ends));
+        let up = file_to(&file, &format!("/content/{name}"));
+        let error = copy(&f, &target, &up).0.unwrap_err();
+        assert!(error.is(kind), "{error:?}");
+        assert!(error.detail.contains("may be in its place"), "{error:?}");
+        assert!(vm.join("content").join(name).exists());
+    }
     assert_eq!(leftovers(&f.root), Vec::<PathBuf>::new());
 }
 
