@@ -16,7 +16,8 @@
 
 use ely_gpui_component::theme::{ActiveTheme, Platform};
 use gpui::{
-    App, Decorations, FontFallbacks, Pixels, Point, WindowBackgroundAppearance, WindowDecorations,
+    App, Decorations, FontFallbacks, GpuSpecs, Pixels, Point, WindowBackgroundAppearance,
+    WindowDecorations,
 };
 
 use crate::i18n::Language;
@@ -345,6 +346,13 @@ pub fn cjk_font_candidates(language: Language) -> Vec<&'static str> {
     order.into_iter().flatten().copied().collect()
 }
 
+/// Whether the CPU draws the window in place of a GPU. By default WSLg does so even on a
+/// computer with a GPU: Mesa picks its software renderer there. macOS reports no `gpu`, and
+/// always has one.
+pub fn draws_on_cpu(gpu: Option<&GpuSpecs>) -> bool {
+    gpu.is_some_and(|gpu| gpu.is_software_emulated)
+}
+
 /// The platform's CJK candidate families that appear in `installed`, each listed once.
 pub fn installed_cjk_fonts(installed: &[String]) -> Vec<String> {
     let mut found = Vec::new();
@@ -395,9 +403,21 @@ pub fn font_fallbacks(language: Language, installed: &[String]) -> Option<FontFa
 #[cfg(test)]
 mod tests {
     use ely_gpui_component::theme::Platform;
+    use gpui::GpuSpecs;
 
-    use super::{CJK_FONTS, Chrome, cjk_font_candidates, font_fallbacks};
+    use super::{CJK_FONTS, Chrome, cjk_font_candidates, draws_on_cpu, font_fallbacks};
     use crate::i18n::Language;
+
+    #[test]
+    fn only_a_software_renderer_counts_as_drawing_on_the_cpu() {
+        let gpu = |is_software_emulated| GpuSpecs {
+            is_software_emulated,
+            ..GpuSpecs::default()
+        };
+        assert!(draws_on_cpu(Some(&gpu(true))));
+        assert!(!draws_on_cpu(Some(&gpu(false))));
+        assert!(!draws_on_cpu(None), "macOS reports nothing");
+    }
 
     #[test]
     fn each_chrome_draws_only_the_controls_the_system_does_not() {

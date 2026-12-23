@@ -8,7 +8,7 @@ use ely_gpui_component::{
     layout::{AppShell, ScrollArea},
     primitives::{FocusScope, raise},
     shell::ResizeBorder,
-    theme::{ActiveTheme, Mode, TextSize},
+    theme::{ActiveTheme, Mode, TextSize, Theme},
 };
 use gpui::{
     AppContext, Context, Entity, FocusHandle, IntoElement, ParentElement, Render, Styled,
@@ -173,6 +173,14 @@ impl RootView {
         ];
         let mode = Mode::from(window.appearance());
         state.update(cx, |state, cx| state.system_appearance_changed(mode, cx));
+        // A spinner redraws the whole window on every frame. Without a GPU that takes several
+        // CPU cores for as long as something is under way, and waiting for a free machine can
+        // take an hour.
+        let still = platform::draws_on_cpu(window.gpu_specs().as_ref());
+        if still {
+            log::info!("app: no GPU draws the window, so animations are off");
+        }
+        Theme::update(cx, |theme| theme.reduced_motion = still);
         Self {
             focus,
             state,
