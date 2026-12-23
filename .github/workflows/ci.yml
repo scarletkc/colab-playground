@@ -109,7 +109,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@v1
         if: env.BUILD == 'true'
         with:
-          toolchain: "1.98"
+          toolchain: "1.100"
           components: rustfmt, clippy
       # Pull requests restore main's cache and save none of their own: each saved copy is large,
       # and the repository's cache quota would evict main's copies.
@@ -149,7 +149,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@v1
         if: env.BUILD == 'true'
         with:
-          toolchain: "1.98"
+          toolchain: "1.100"
       - uses: Swatinem/rust-cache@v2
         if: env.BUILD == 'true'
         with:

@@ -1,7 +1,6 @@
-use anyhow::Context as _;
 use ely_gpui_component::Assets;
 use gpui::{
-    App, AppContext, Bounds, Entity, QuitMode, TitlebarOptions, WindowBounds, WindowHandle,
+    App, AppContext, Bounds, Entity, QuitMode, Task, TitlebarOptions, WindowBounds, WindowHandle,
     WindowOptions,
 };
 
@@ -38,15 +37,6 @@ pub fn run(options: StateOptions, control: Option<control::Service>) {
             return;
         }
         let state = AppState::init(options, cx);
-        if let Err(error) = open_main_window(state.clone(), None, cx) {
-            log::error!("app: {error:#}");
-            cx.quit();
-            return;
-        }
-        if let Some(service) = control {
-            control::serve(service, state.clone(), cx);
-        }
-        tray::install(&state, cx);
         cx.on_window_closed(|cx, _| {
             let hidden =
                 AppState::try_global(cx).is_some_and(|state| state.read(cx).window_hidden());
@@ -63,7 +53,23 @@ pub fn run(options: StateOptions, control: Option<control::Service>) {
             }
         })
         .detach();
-        cx.activate(true);
+        let opening = open_main_window(state.clone(), None, cx);
+        cx.spawn(async move |cx| {
+            let opened = opening.await;
+            cx.update(|cx| {
+                if let Err(error) = opened {
+                    log::error!("app: the main window failed to open: {error:#}");
+                    cx.quit();
+                    return;
+                }
+                if let Some(service) = control {
+                    control::serve(service, state.clone(), cx);
+                }
+                tray::install(&state, cx);
+                cx.activate(true);
+            });
+        })
+        .detach();
     });
 }
 
@@ -95,17 +101,17 @@ pub fn window_options(place: Option<WindowPlace>, cx: &App) -> WindowOptions {
     }
 }
 
+/// The window exists once the task has run.
 pub fn open_main_window(
     state: Entity<AppState>,
     place: Option<WindowPlace>,
     cx: &mut App,
-) -> anyhow::Result<WindowHandle<RootView>> {
+) -> Task<anyhow::Result<WindowHandle<RootView>>> {
     let options = window_options(place, cx);
-    cx.open_window(options, |window, cx| {
+    cx.open_window(options, move |window, cx| {
         window.on_next_frame(|_, _| log::info!("app: first frame drawn"));
         cx.new(|cx| RootView::new(state, window, cx))
     })
-    .context("the main window failed to open")
 }
 
 /// Brings the main window to the front, opening it again where it was if it closed into the
@@ -116,14 +122,26 @@ pub fn show_main_window(cx: &mut App) {
     };
     if let Some(place) = state.update(cx, |state, _| state.take_hidden_window()) {
         log::info!("app: opening the window again");
-        if let Err(error) = open_main_window(state.clone(), Some(place), cx) {
-            // The user asked to see the window, not to quit: the app keeps running behind its
-            // icon, whose Open tries again.
-            log::error!("app: {error:#}");
-            state.update(cx, |state, cx| state.window_stayed_in_tray(place, cx));
-            return;
-        }
+        let opening = open_main_window(state.clone(), Some(place), cx);
+        cx.spawn(async move |cx| {
+            let opened = opening.await;
+            cx.update(|cx| match opened {
+                Ok(_) => bring_forward(cx),
+                Err(error) => {
+                    // The user asked to see the window, not to quit: the app keeps running
+                    // behind its icon, whose Open tries again.
+                    log::error!("app: the main window failed to open: {error:#}");
+                    state.update(cx, |state, cx| state.window_stayed_in_tray(place, cx));
+                }
+            });
+        })
+        .detach();
+        return;
     }
+    bring_forward(cx);
+}
+
+fn bring_forward(cx: &mut App) {
     // Also a window that just opened: on Windows only activating the window itself brings a
     // program in the background to the front (`cx.activate` does nothing there).
     for window in cx.windows() {

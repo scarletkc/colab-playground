@@ -96,7 +96,10 @@ impl RenderOnce for Page {
             .flex()
             .flex_col()
             .gap_8()
-            .px_10()
+            .pl_10()
+            // Ely's `ScrollArea` keeps its scrollbar's track free beside the page: with it, the
+            // right margin is as wide as the left.
+            .pr_7()
             .py_8()
             .child(header)
             .child(div().flex().flex_col().gap_6().children(self.body))

@@ -176,6 +176,7 @@ fn the_window_opens_again_showing_what_its_fields_showed(cx: &mut TestAppContext
     app.cx.update(|window, _| window.remove_window());
     let app_cx = app.cx.cx.clone();
     app_cx.update(show_main_window);
+    app_cx.run_until_parked();
     let reopened = app_cx
         .update(|cx| cx.windows())
         .into_iter()
