@@ -5,7 +5,7 @@ resolver = "3"
 [workspace.package]
 version = "0.8.0"
 edition = "2024"
-rust-version = "1.98"
+rust-version = "1.100"
 authors = ["ScarletKc"]
 license = "MIT"
 # The one project description; the README and the GitHub repo use the same sentence.
@@ -30,3 +30,12 @@ debug = false
 [profile.release]
 lto = "thin"
 strip = true
+
+# GPUI fixes Ely needs, at the rev in its own `Cargo.toml`: Cargo applies no patch from a
+# dependency, so this moves together with the Ely rev in `crates/app/Cargo.toml`.
+[patch.crates-io]
+gpui = { git = "https://github.com/ELY-Open-Source/ely-gpui-pre.git", rev = "ade769f7d412d659060cad217ebc63d29b592494" }
+gpui_platform_windows = { git = "https://github.com/ELY-Open-Source/ely-gpui-pre.git", rev = "ade769f7d412d659060cad217ebc63d29b592494" }
+gpui_platform_macos = { git = "https://github.com/ELY-Open-Source/ely-gpui-pre.git", rev = "ade769f7d412d659060cad217ebc63d29b592494" }
+gpui_platform_linux = { git = "https://github.com/ELY-Open-Source/ely-gpui-pre.git", rev = "ade769f7d412d659060cad217ebc63d29b592494" }
+gpui_renderer_d3d11 = { git = "https://github.com/ELY-Open-Source/ely-gpui-pre.git", rev = "ade769f7d412d659060cad217ebc63d29b592494" }

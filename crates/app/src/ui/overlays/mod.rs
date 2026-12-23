@@ -83,7 +83,7 @@ fn scrolled(
 impl RenderOnce for Scrolled {
     #[expect(
         clippy::disallowed_methods,
-        reason = "Ely's `ScrollArea` lays its bar over the content and shows it only while in use"
+        reason = "Ely's `ScrollArea` shows its bar only while in use"
     )]
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let rem = window.rem_size();
