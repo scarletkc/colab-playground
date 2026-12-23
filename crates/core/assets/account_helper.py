@@ -19,8 +19,8 @@ Contract: exactly one line ``__CPG_RESULT__ <json>`` on stdout. Google tokens
 never leave this process: no token, refresh token or exception text that could
 contain one is ever printed. Error details carry only exception type names and
 HTTP status codes. App secrets (``secret:<name>``, e.g. a Hugging Face token)
-are the one exception: ``secret-get`` returns the value so the app can pass it
-to ``colab exec --env``; it is never logged or written to disk.
+are the one exception: ``secret-get`` returns the value so the app can send it
+to the runtime on ``colab exec``'s stdin; it is never logged or written to disk.
 
 Mechanism adapted from github.com/mizorewww/colab-account-changer (MIT).
 """
@@ -530,7 +530,7 @@ def _redact_json(value, needles):
 def op_history_redact(args):
     """history-redact <session>: replace secret values (a JSON list on stdin)
     with *** in the CLI's history file for that session. The CLI records each
-    executed cell, including the os.environ prelude it builds from --env."""
+    executed cell, including the os.environ lines the app puts before its code."""
     if len(args) != 1 or not SESSION_RE.match(args[0]):
         raise Fail("invalid_input", "history-redact <session>", field="session")
     try:
@@ -540,14 +540,16 @@ def op_history_redact(args):
     if not isinstance(secrets, list) or not all(isinstance(s, str) for s in secrets):
         raise Fail("invalid_input", "secrets must be a JSON list of strings", field="secrets")
     # Forms a value can take inside a decoded history string: as printed, as
-    # repr() wrote it into the env prelude, and JSON-escaped inside printed
-    # JSON (the __CPG_RESULT__ line of a poll). Undecodable lines may hold any
-    # of these JSON-escaped once more.
+    # base64 in the os.environ lines, as repr() wrote it there (cells sent with
+    # --env, by hand or by earlier versions of the app), and JSON-escaped inside
+    # printed JSON (the __CPG_RESULT__ line of a poll). Undecodable lines may
+    # hold any of these JSON-escaped once more.
     decoded = set()
     for s in secrets:
         if len(s) >= MIN_REDACT_LEN:
             r = repr(s)[1:-1]
-            decoded.update((s, r, json.dumps(s)[1:-1], json.dumps(r)[1:-1]))
+            b64 = base64.b64encode(s.encode("utf-8")).decode("ascii")
+            decoded.update((s, r, b64, json.dumps(s)[1:-1], json.dumps(r)[1:-1]))
     escaped = sorted(decoded | {json.dumps(s)[1:-1] for s in decoded}, key=len, reverse=True)
     decoded = sorted(decoded, key=len, reverse=True)
     path = os.path.join(os.path.expanduser(CLI_HISTORY_DIR), args[0] + ".jsonl")

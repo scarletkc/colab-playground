@@ -17,6 +17,7 @@ for real in a folder that stands for the runtime's. Runtimes are allocated only 
 ``$CPG_FAKE_STATE`` (see fake_common).
 """
 
+import base64
 import contextlib
 import io
 import json
@@ -184,13 +185,25 @@ class Raised(Exception):
     """The code raised in the kernel: 0.8.1 exits 1 after printing the traceback."""
 
 
-def run_code_snippet(code, env, ep):
+# A line of the code the core sends before its snippets, to set their environment.
+ENV_LINE = re.compile(r'os\.environ\["(\w+)"\] = base64\.b64decode\("([A-Za-z0-9+/=]*)"\)\.decode\(\)')
+
+
+def env_line(key, value):
+    return 'os.environ["%s"] = base64.b64decode("%s").decode()' % (key, base64.b64encode(value.encode()).decode())
+
+
+def env_set_by(code):
+    lines = filter(None, map(ENV_LINE.fullmatch, code.split("\n")))
+    return {m[1]: base64.b64decode(m[2]).decode() for m in lines}
+
+
+def run_code_snippet(code, ep):
     vm = os.path.join(fc.STATE, "vm", ep)
     content = os.path.join(vm, "content")
     os.makedirs(content, exist_ok=True)
     code = code.replace(VM_BASE, vm).replace('"/content"', json.dumps(content))
     saved = dict(os.environ)
-    os.environ.update(env)
     printed = io.StringIO()
     try:
         with contextlib.redirect_stdout(printed):
@@ -210,12 +223,13 @@ def run_code_snippet(code, env, ep):
 def simulate(code, env, s, ep, a):
     now = time.time()
     if VM_BASE + "/code/" in code:
-        return run_code_snippet(code, env, ep)
+        return run_code_snippet(code, ep)
     if "CPG_FILE_STAGE" in code:
         vm = os.path.join(fc.STATE, "vm", ep)
-        paths = {k: vm + env[k] for k in ("CPG_FILE_STAGE", "CPG_FILE_PATH") if env[k]}
-        result = run_code_snippet(code, dict(env, **paths), ep)
-        return json.loads(json.dumps(result).replace(vm, ""))
+        for key in ("CPG_FILE_STAGE", "CPG_FILE_PATH"):
+            if env[key]:
+                code = code.replace(env_line(key, env[key]), env_line(key, vm + env[key]))
+        return json.loads(json.dumps(run_code_snippet(code, ep)).replace(vm, ""))
     if '"--query-gpu=name,memory.total"' in code:
         names = {"T4": "Tesla T4", "L4": "NVIDIA L4", "H100": "NVIDIA H100 80GB HBM3", "G4": "NVIDIA RTX PRO 6000"}
         gpu = names.get(a["accelerator"])
@@ -251,6 +265,12 @@ def simulate(code, env, s, ep, a):
         # Status: a missing control file reads as cancelled, with nothing running.
         return watchdog_reply(wd if wd is not None else {"cancelled": True, "runtime_addr": False}, now)
     if "PLUGIN_RUN_DIR" in code:
+        if s["knobs"]["plugin_launch_fails"]:
+            err("Traceback (most recent call last):")
+            for key in env["CPG_SECRET_KEYS"].split(","):
+                err("\n".join(line for line in code.split("\n") if line.startswith('os.environ["%s"]' % key)))
+            err("OSError: [Errno 28] No space left on device")
+            raise Raised()
         run_id = env["CPG_RUN_ID"]
         s["runs"][run_id] = {"endpoint": ep, "polls": 0, "killed": False,
                              "env": {k: v for k, v in env.items() if k.startswith("PLUGIN_")}}
@@ -315,17 +335,6 @@ def poll_reply(env, s, a):
 def cmd_exec(state_path, args):
     name = require_account()
     session = opt(args, "-s", "--session")
-    env, i = {}, 0
-    while i < len(args):
-        if args[i] == "--env" and i + 1 < len(args):
-            k, sep, v = args[i + 1].partition("=")
-            if not sep or not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", k):
-                err("[colab] Invalid --env value %r. Expected KEY=VALUE." % args[i + 1])
-                return 2
-            env[k] = v
-            i += 2
-        else:
-            i += 1
     s, ep, a = lookup(state_path, name, session)
     records = fc.read_json(state_path, {})
     # As in the real one, the first exec starts the session's kernel, recorded with the session.
@@ -335,6 +344,9 @@ def cmd_exec(state_path, args):
     code = sys.stdin.read()
     if not code.strip():
         return 0
+    env = env_set_by(code)
+    with open(os.path.join(fc.STATE, "exec_calls.jsonl"), "a") as fh:
+        fh.write(json.dumps({"session": session, "env": env}) + "\n")
     try:
         compile(code, "<cell>", "exec")
     except SyntaxError as exc:
@@ -344,20 +356,19 @@ def cmd_exec(state_path, args):
         result = simulate(code, env, s, ep, a)
     except Raised:
         fc.save_server(s)
-        record_history(session, env, code, None)
+        record_history(session, code, None)
         return 1
     fc.save_server(s)
     if result is not None:
         out(MARK + json.dumps(result))
-    record_history(session, env, code, result)
+    record_history(session, code, result)
     return 0
 
 
-def record_history(session, env, code, result):
-    prelude = ("import os\n" + "\n".join("os.environ[%r] = %r" % (k, v) for k, v in env.items()) + "\n") if env else ""
+def record_history(session, code, result):
     outputs = [{"output_type": "stream", "name": "stdout", "text": MARK + json.dumps(result) + "\n"}] if result is not None else []
     event = {"timestamp": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()), "event_type": "execution",
-             "code": prelude + code, "outputs": outputs, "cell_index": None, "cell_id": None}
+             "code": code, "outputs": outputs, "cell_index": None, "cell_id": None}
     directory = os.path.expanduser("~/.config/colab-cli/history")
     os.makedirs(directory, exist_ok=True)
     fd = os.open(os.path.join(directory, session + ".jsonl"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)

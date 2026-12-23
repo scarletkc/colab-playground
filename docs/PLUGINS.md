@@ -222,15 +222,18 @@ then whenever `/slots` reports a request in progress.
   will run on the user's paid runtime. Bundled plugins cannot be replaced by a
   user plugin with the same id; they can be disabled.
 - **Secrets** (`secret` inputs, `PLUGIN_HF_TOKEN`) travel in memory to the VM,
-  through `colab exec --env`. They are never written by the app itself: not to
-  its files, not to its logs. The app also replaces them with `***` in the log
-  tail, status messages and errors it shows. The launcher removes `PLUGIN_*`
-  variables from the kernel's environment right after starting the script.
-  - The Colab CLI records executed cells locally, `--env` values included, in
-    `~/.config/colab-cli/history/<session>.jsonl` (inside WSL on Windows). The
-    app redacts the secrets from that file immediately afterwards. This is best
-    effort: the file is rewritten atomically with owner-only permissions, and a
-    failure is shown as a warning in the run log without stopping the run.
+  in the code that `colab exec` reads from standard input, never on a command
+  line, which other processes could read. They are never written by the app
+  itself: not to its files, not to its logs. The app also replaces them with
+  `***` in the log tail, status messages and errors it shows. The launcher
+  removes `PLUGIN_*` variables from the kernel's environment right after
+  starting the script.
+  - The Colab CLI records executed cells locally, these values included (in
+    base64), in `~/.config/colab-cli/history/<session>.jsonl` (inside WSL on
+    Windows). The app redacts the secrets from that file immediately afterwards.
+    This is best effort: the file is rewritten atomically with owner-only
+    permissions, and a failure is shown as a warning in the run log without
+    stopping the run.
   - On the VM the value is in your script's environment. Do not print it, and do
     not pass it on the command line of child processes.
   - The kernel keeps the values only to hide them in what the polls print. If it

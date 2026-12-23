@@ -113,14 +113,19 @@ impl Transfer<'_> {
             .map(|(key, value)| (key.to_owned(), value))
             .collect();
         self.on_runtime.borrow_mut().get_or_insert_default();
-        check_reply(cli.exec_json(
+        let reply = cli.exec_json(
             &state,
             &self.session,
             &env,
             code,
             SNIPPET_TIMEOUT_SECS,
             cancel,
-        )?)
+        );
+        // It asks the runtime through the same address as an upload does.
+        check_reply(reply.map_err(|error| {
+            let detail = cleaned(&error.detail);
+            error.detail(detail)
+        })?)
     }
 
     /// Asks again while `again` says a failure can pass.

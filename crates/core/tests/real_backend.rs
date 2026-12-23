@@ -19,7 +19,7 @@ use colab_playground_core::backend::{
     Backend, PluginRunEvent, PluginRunOutcome, PluginRunSpec, RunTarget, Runtime, RuntimeRef,
     StopOptions,
 };
-use colab_playground_core::cli::{Cli, StopOutcome};
+use colab_playground_core::cli::{Cli, StopOutcome, encode_env_value};
 use colab_playground_core::drive::DriveStep;
 use colab_playground_core::guard::GuardPolicy;
 use colab_playground_core::http::NoHttp;
@@ -273,6 +273,14 @@ impl Fixture {
             .collect()
     }
 
+    /// The remote environment sent with each `colab exec`, in order.
+    fn exec_envs(&self) -> Vec<Value> {
+        self.jsonl("exec_calls.jsonl")
+            .iter()
+            .map(|c| c["env"].clone())
+            .collect()
+    }
+
     fn history_path(&self, session: &str) -> PathBuf {
         self.root
             .join("home/.config/colab-cli/history")
@@ -367,12 +375,12 @@ impl Fixture {
         flow.submit_code("good-code", &nc()).unwrap()
     }
 
-    /// Every `colab exec` that started the watchdog (only the start sends hooks).
-    fn watchdog_starts(&self) -> Vec<Vec<String>> {
-        self.argv_calls()
-            .into_iter()
-            .filter(|argv| argv.iter().any(|a| a.starts_with("CPG_WD_HOOKS=")))
-            .collect()
+    /// The environment of every `colab exec` that started the watchdog (only the start sends
+    /// hooks).
+    fn watchdog_starts(&self) -> Vec<Value> {
+        let mut envs = self.exec_envs();
+        envs.retain(|env| env.get("CPG_WD_HOOKS").is_some());
+        envs
     }
 
     fn runtime(&self, name: &str) -> Runtime {
@@ -764,12 +772,12 @@ fn set_auto_stop_after_cancel_starts_the_watchdog_again() {
     assert_eq!(info.idle_timeout, Some(Duration::from_secs(900)));
     let starts = f.watchdog_starts();
     assert_eq!(starts.len(), 2, "the watchdog was started again");
-    for env in [
-        "CPG_WD_DEADLINE_S=3600",
-        "CPG_WD_IDLE_S=900",
-        "CPG_WD_GRACE_S=300",
+    for (key, value) in [
+        ("CPG_WD_DEADLINE_S", "3600"),
+        ("CPG_WD_IDLE_S", "900"),
+        ("CPG_WD_GRACE_S", "300"),
     ] {
-        assert!(starts[1].contains(&env.to_owned()), "{:?}", starts[1]);
+        assert_eq!(starts[1][key], value, "{:?}", starts[1]);
     }
     assert_eq!(f.watchdog_state("alice")["running"], true);
     assert_eq!(f.watchdog_state("alice")["cancelled"], false);
@@ -896,9 +904,9 @@ fn an_extension_when_due_is_refused_without_moving_the_runtimes_deadline() {
     f.provision("due", Accelerator::T4);
     let limit = Defaults::default().max_runtime.unwrap();
     let deadline_sends = |f: &Fixture| {
-        f.argv_calls()
+        f.exec_envs()
             .iter()
-            .filter(|argv| argv.iter().any(|a| a.starts_with("CPG_WD_DEADLINE_S=")))
+            .filter(|env| env.get("CPG_WD_DEADLINE_S").is_some())
             .count()
     };
 
@@ -1011,8 +1019,15 @@ fn staged_plugin_copies_do_not_outlive_their_preview() {
     assert!(listed.failed.is_empty());
 }
 
+/// Whether `text` holds one of `secrets`, as it is or as it is sent to the runtime.
+fn leaks(text: &str, secrets: &[&str]) -> bool {
+    secrets
+        .iter()
+        .any(|s| text.contains(s) || text.contains(&encode_env_value(s)))
+}
+
 #[test]
-fn plugin_run_passes_secrets_only_via_env_and_redacts_them() {
+fn plugin_run_passes_secrets_only_on_stdin_and_redacts_them() {
     let f = fixture();
     f.adopt_alice();
     f.b.set_secret("hf_token", "hf_SECRET123", &nc()).unwrap();
@@ -1045,13 +1060,17 @@ fn plugin_run_passes_secrets_only_via_env_and_redacts_them() {
     assert_eq!(run["env"]["PLUGIN_INPUT_REPO"], "unsloth/Qwen3-0.6B-GGUF");
     // Check the secret *values*: the env var name CPG_SECRET_KEYS legitimately
     // appears in recorded cells.
-    let leaked = |text: &str| text.contains("hf_SECRET123") || text.contains("sk-SECRET456");
+    let leaked = |text: &str| leaks(text, &["hf_SECRET123", "sk-SECRET456"]);
+    // Other processes on the host can read a command line.
+    for argv in f.argv_calls() {
+        assert!(!argv.iter().any(|a| leaked(a)), "secret in {argv:?}");
+    }
     for entry in walk(&f.cfg.local_dir) {
         let content = std::fs::read(&entry).unwrap_or_default();
         let content = String::from_utf8_lossy(&content);
         assert!(!leaked(&content), "secret written to {}", entry.display());
     }
-    // The CLI recorded the launch cell with its --env prelude; it was scrubbed.
+    // The CLI recorded the launch cell with the values it sets; it was scrubbed.
     let history = f.history(&out.session);
     assert!(
         history.contains("PLUGIN_HF_TOKEN") && history.contains("***"),
@@ -2374,9 +2393,11 @@ fn history_redaction_scrubs_only_secret_values() {
 
     let path = f.history_path("sess-1");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    // Line 1: the CLI's own encoding (repr inside the prelude, then JSON).
+    // Line 1: a value as the CLI writes one given with `--env` (repr, then JSON) and as the
+    // app does (base64).
+    let encoded = encode_env_value(secret);
     let prelude = format!(
-        "import os\nos.environ['PLUGIN_HF_TOKEN'] = {}\nprint('ok')",
+        "import os\nos.environ['PLUGIN_HF_TOKEN'] = {}\nb64decode(\"{encoded}\")",
         python_repr(secret)
     );
     let cell = json!({"event_type": "execution", "code": prelude, "outputs": [{"text": format!("token {secret}\n")}]});
@@ -2394,11 +2415,14 @@ fn history_redaction_scrubs_only_secret_values() {
     let text = std::fs::read_to_string(&path).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 3);
-    assert!(!text.contains("hf_Ab"), "{text}");
+    assert!(
+        !text.contains("hf_Ab") && !text.contains(&encoded),
+        "{text}"
+    );
     let first: Value = serde_json::from_str(lines[0]).unwrap();
     assert_eq!(
         first["code"],
-        "import os\nos.environ['PLUGIN_HF_TOKEN'] = '***'\nprint('ok')"
+        "import os\nos.environ['PLUGIN_HF_TOKEN'] = '***'\nb64decode(\"***\")"
     );
     assert_eq!(first["outputs"][0]["text"], "token ***\n");
     assert_eq!(
@@ -2548,6 +2572,23 @@ fn colab_path_override_derives_the_interpreter() {
     let t = resolve(&launcher).unwrap();
     assert_eq!(t.helper_python, s(&root.join("venv/bin").join("python")));
     assert_eq!(t.colab, s(&launcher));
+}
+
+#[test]
+fn a_failed_launch_that_quotes_its_code_shows_no_secret() {
+    let f = fixture();
+    f.adopt_alice();
+    f.b.set_secret("hf_token", "hf_SECRET123", &nc()).unwrap();
+    f.knob("plugin_launch_fails", json!(true));
+    let (tx, rx) = channel();
+    let error =
+        f.b.run_plugin(f.llama_spec(Some("sk-SECRET456")), tx, &nc())
+            .unwrap_err();
+    assert!(error.detail.contains("PLUGIN_HF_TOKEN"), "{error}");
+    assert!(error.detail.contains("No space left"), "{error}");
+    let events: Vec<PluginRunEvent> = rx.try_iter().collect();
+    let shown = format!("{error:?}\n{events:?}");
+    assert!(!leaks(&shown, &["hf_SECRET123", "sk-SECRET456"]), "{shown}");
 }
 
 /// The real launch and poll snippets, run in one Python process standing in
@@ -3564,6 +3605,40 @@ fn exec_and_exec_json_keep_remote_python_exceptions_distinct_from_cli_failures_o
         gone.is(ErrorKind::SessionGone),
         "expected SessionGone, got {gone:?}"
     );
+}
+
+#[test]
+fn exec_sets_any_value_in_the_remote_environment_and_none_on_the_command_line() {
+    let f = fixture();
+    let alice = f.adopt_alice();
+    f.provision("env", Accelerator::None);
+    let tc = f.cfg.toolchain.clone().unwrap();
+    let cli = Cli::new(Host::Local, tc.colab, f.cfg.base_env.clone());
+    let state = HostPath::new(f.state_file(&alice.id).to_string_lossy().into_owned());
+
+    let odd = "odd '\"\\ $HOME {x}\n\u{2028}\u{e9}\u{1f600}";
+    let env = [
+        ("CPG_ODD".to_owned(), odd.to_owned()),
+        ("CPG_EMPTY".to_owned(), String::new()),
+    ];
+    // The fake runs code that names this folder instead of simulating its answer.
+    let code = format!(
+        "# {}/code/\nimport json, os\n\
+         print(\"__CPG_RESULT__ \" + json.dumps([os.environ[\"CPG_ODD\"], os.environ[\"CPG_EMPTY\"]]))\n",
+        colab_playground_core::watchdog::VM_BASE
+    );
+    let set = cli
+        .exec_json(&state, "env", &env, &code, 30, &nc())
+        .unwrap();
+    assert_eq!(set, json!([odd, ""]));
+    for argv in f.argv_calls() {
+        assert!(
+            !argv
+                .iter()
+                .any(|a| a.contains("CPG_ODD") || leaks(a, &[odd])),
+            "{argv:?}"
+        );
+    }
 }
 
 #[test]
