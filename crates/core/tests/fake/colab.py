@@ -442,14 +442,14 @@ def cmd_drivemount(state_path, args):
         return 2
     _, ep, a = lookup(state_path, name, session)
     drive = dict(a.get("drive", {}))
-    automation.drivemount(session, drive)
+    code = automation.drivemount(session, drive)
     # Read again: a test changes knobs while the mount waits for the user.
     s = fc.server()
     assignment = fc.account_state(s, name)["assignments"].get(ep)
     if assignment is not None:
         assignment["drive"] = drive
         fc.save_server(s)
-    return 0
+    return code
 
 
 def main():

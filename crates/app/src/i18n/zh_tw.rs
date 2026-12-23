@@ -1107,6 +1107,15 @@ pub(super) const MESSAGES: Messages = &[
         CLI_UPGRADE_MANUAL,
         "應用程式的安裝程式不會取代這一份：請用當初安裝它的工具升級，然後點「重新檢查」。",
     ),
+    (SECOND_COPY_TITLE, "「應用程式」檔案夾裡還有另一個副本"),
+    (
+        SECOND_COPY_REPLACE,
+        "目前執行的是 {current} 版，不在「應用程式」檔案夾中；{path} 仍是 {installed} 版。如果只想保留目前的版本，請結束這兩個副本，將上述已安裝的副本丟到垃圾桶，再將這個 Colab Playground 移到「應用程式」檔案夾。",
+    ),
+    (
+        SECOND_COPY_USE_INSTALLED,
+        "目前執行的是 {current} 版，不在「應用程式」檔案夾中；{path} 已安裝 {installed} 版。請結束這個副本，改為開啟已安裝的副本，然後刪除這個副本。",
+    ),
     (UPDATE_DISMISS, "不再提示"),
     (UPDATE_BADGE, "新版本"),
     (SETTINGS_LICENSE_TITLE, "授權條款"),

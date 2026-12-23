@@ -351,7 +351,13 @@ impl Connection<'_> {
                 return Err(not_connected(failure));
             }
             if !attempt.out.success() {
-                return Err(classify_failure(&attempt.out));
+                // A mount that failed on the runtime ends the CLI with 0 up to 0.8.1 and with an
+                // error after it. Such an error names no cause known here, and the check below
+                // decides, as it does after a 0.
+                let e = classify_failure(&attempt.out);
+                if !e.is(ErrorKind::Other) {
+                    return Err(e);
+                }
             }
             let check = self.check(cancel)?;
             if let Some(folder) = check.folder {

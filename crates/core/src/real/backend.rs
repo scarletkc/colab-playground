@@ -20,7 +20,7 @@ use crate::provision::{self, ProvisionEvent, ProvisionOutcome, ProvisionSpec};
 use crate::quant::GgufListing;
 use crate::sessions::{HardwareRate, RunRecord, StopReason, TrackedSession};
 use crate::tunnel::{TunnelCtx, TunnelEvent, TunnelId, TunnelInfo, TunnelSpec};
-use crate::updater::{self, Installed, SelfUpdate, UpdateProgress};
+use crate::updater::{self, Installed, InstalledCopy, SelfUpdate, UpdateProgress};
 use crate::usage::poll_due;
 use crate::vm::{self};
 use crate::watchdog;
@@ -971,6 +971,10 @@ impl Backend for RealBackend {
             Ok(_) => SelfUpdate::Supported,
             Err(reason) => SelfUpdate::Unsupported(reason),
         }
+    }
+
+    fn installed_copy(&self) -> Option<InstalledCopy> {
+        updater::layout::other_installed_copy()
     }
 
     fn install_update(

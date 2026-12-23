@@ -75,6 +75,8 @@ pub struct MockFailures {
     pub update_check_fails: bool,
     /// This copy cannot replace itself: the folder holding it is not writable.
     pub update_unsupported: bool,
+    /// An older copy of the app is installed in Applications while this one runs elsewhere.
+    pub second_copy: bool,
     /// The update's download fails halfway (as if the connection dropped).
     pub update_download_fails: bool,
     /// The downloaded update fails its checksum check, so it is not installed.
@@ -127,6 +129,7 @@ impl Default for MockFailures {
             update_available: false,
             update_check_fails: false,
             update_unsupported: false,
+            second_copy: false,
             update_download_fails: false,
             update_unverified: false,
             update_install_fails: false,
