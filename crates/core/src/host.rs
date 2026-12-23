@@ -144,6 +144,12 @@ pub(crate) fn share_like(file: &std::fs::File, like: &std::path::Path) {
 #[cfg(not(unix))]
 pub(crate) fn share_like(_: &std::fs::File, _: &std::path::Path) {}
 
+/// Whether a file here cannot be named `name` although it reads as one name: to Windows, a colon
+/// makes `log-12:30.txt` a stream of the file `log-12`, which it makes to put it there.
+pub(crate) fn names_a_stream(name: &std::ffi::OsStr) -> bool {
+    cfg!(windows) && name.to_string_lossy().contains(':')
+}
+
 /// The `bash -lc` string shared by every invocation; see the module docs.
 /// (`base64 -D` is the spelling of older macOS releases.)
 pub const BOOTSTRAP: &str = r#"eval "$(printf %s "$1" | { base64 -d 2>/dev/null || base64 -D; })""#;

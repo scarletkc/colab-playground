@@ -4199,3 +4199,53 @@ fn files_are_copied_only_on_the_active_account() {
     assert!(error.is(ErrorKind::AccountNotActive), "{error:?}");
     assert_eq!(leftovers(&here), Vec::<PathBuf>::new());
 }
+
+#[test]
+fn an_account_change_does_not_wait_for_a_copy() {
+    let (f, target, vm, here) = with_files();
+    let (alice, bob) = (target.account.clone(), f.add_bob().id);
+    let switch = |to: &AccountId| f.b.switch_account(to, &nc()).unwrap();
+    let file = here.join("in.csv");
+    std::fs::write(&file, "in").unwrap();
+    std::fs::write(vm.join("content/out.csv"), "out").unwrap();
+    let up = file_to(&file, "/content/in.csv");
+    let down = file_from("/content/out.csv", &here.join("out.csv"));
+
+    // The CLI is still at the first part when the switch is through.
+    for file in [&up, &down] {
+        switch(&alice);
+        let outcome = copy_while(&f, &target, file, |_| {
+            switch(&bob);
+        });
+        let error = outcome.unwrap_err();
+        assert!(error.is(ErrorKind::AccountNotActive), "{error:?}");
+        assert!(!error.detail.contains("in its place"), "{error:?}");
+    }
+    assert!(!vm.join("content/in.csv").exists());
+    assert!(!here.join("out.csv").exists());
+    assert_eq!(leftovers(&here), Vec::<PathBuf>::new());
+
+    // Stopped in its last step, an upload may be there all the same.
+    switch(&alice);
+    f.knob("place_hold", json!(true));
+    let last = file_to(&file, "/content/last.csv");
+    let error = std::thread::scope(|scope| {
+        let copying = scope.spawn(|| copy(&f, &target, &last).0);
+        wait_until(60, "the file never came to its place", || {
+            vm.join("content/last.csv").exists()
+        });
+        switch(&bob);
+        copying.join().unwrap().unwrap_err()
+    });
+    f.knob("place_hold", json!(false));
+    assert!(error.is(ErrorKind::AccountNotActive), "{error:?}");
+    assert!(error.detail.contains("may be in its place"), "{error:?}");
+
+    // A change that leaves the account active only interrupts the copy.
+    switch(&alice);
+    let outcome = copy_while(&f, &target, &up, |_| {
+        f.b.remove_account(&bob, &nc()).unwrap();
+    });
+    outcome.unwrap();
+    assert_eq!(std::fs::read(vm.join("content/in.csv")).unwrap(), b"in");
+}

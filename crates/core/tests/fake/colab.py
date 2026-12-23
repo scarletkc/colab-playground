@@ -369,6 +369,9 @@ def cmd_exec(state_path, args):
         if s["knobs"]["place_ends_runtime"]:
             del fc.account_state(s, name)["assignments"][ep]
     fc.save_server(s)
+    end = time.time() + 60
+    while "_cpg_place" in code and fc.knob("place_hold") and time.time() < end:
+        time.sleep(0.05)
     if lost:
         err("RuntimeError: Connection was lost.")
         return 1

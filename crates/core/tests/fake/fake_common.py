@@ -67,6 +67,7 @@ DEFAULT_KNOBS = {
     "transfer_error": "http",         # how: "http", "connection" or "damaged" (a wrong copy, reported as done)
     "transfer_hold": False,           # `upload` and `download` wait while set
     "place_answers_lost": 0,          # calls that put an upload in its place, and lose the connection then
+    "place_hold": False,              # such a call waits while set, once the file is in its place
     "place_ends_runtime": False,      # ...as the runtime ends
     "place_written_over": False,      # ...and something else writes as many bytes over the file
     "keyring_during_refresh": None,   # {"<service>\u0000<user>": value or null}, applied by the next token refresh

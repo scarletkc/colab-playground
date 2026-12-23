@@ -22,7 +22,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::cli::classify_failure;
 use crate::error::{Error, ErrorKind, Result};
-use crate::host::{ScriptOutput, share_like};
+use crate::host::{ScriptOutput, names_a_stream, share_like};
 use crate::vm::CODE_WORKDIR;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -86,6 +86,9 @@ impl FileTransfer {
                 } else if self.local.to_string_lossy().ends_with(is_separator) {
                     return Err(problem(ErrorKind::FileNotFound, self.local.display()));
                 }
+                if let Some(name) = self.local.file_name().filter(|name| names_a_stream(name)) {
+                    return Err(no_name_here(&name.to_string_lossy()));
+                }
                 let replaced = replaces(&self.local, self.overwrite)?;
                 let folder = folder_of(&self.local)?;
                 let found = fs::metadata(folder).map_err(|error| local_error(folder, &error))?;
@@ -113,11 +116,15 @@ fn name_here(remote: &str) -> Result<&str> {
     let mut parts = Path::new(name).components();
     match (parts.next(), parts.next()) {
         (Some(Component::Normal(only)), None) if only == name => Ok(name),
-        _ => Err(Error::invalid(
-            "local",
-            format!("{name:?} is no file name on this computer, so name the file to write"),
-        )),
+        _ => Err(no_name_here(name)),
     }
+}
+
+fn no_name_here(name: &str) -> Error {
+    Error::invalid(
+        "local",
+        format!("{name:?} is no file name on this computer, so name the file to write"),
+    )
 }
 
 /// `given` as an absolute path on the runtime: a relative one starts at Colab's folder, where
@@ -874,6 +881,22 @@ mod tests {
             let error = down(local, remote, false).unwrap_err();
             assert_eq!(error.kind, kind, "{remote}");
         }
+
+        // A name that Linux allows, and that Windows takes for a part of another file.
+        for (local, remote) in [
+            (here.to_owned(), "/content/log-12:30.txt"),
+            (here.join("log-12:30.txt"), "/content/log.txt"),
+        ] {
+            let looked = down(local, remote, true);
+            if cfg!(windows) {
+                let error = looked.unwrap_err();
+                assert!(error.is(ErrorKind::InvalidInput), "{error:?}");
+                assert!(error.detail.contains("name the file to write"));
+            } else {
+                assert_eq!(looked.unwrap().file.local, here.join("log-12:30.txt"));
+            }
+        }
+        assert_eq!(fs::read_dir(here).unwrap().count(), 1, "nothing is made");
     }
 
     #[test]

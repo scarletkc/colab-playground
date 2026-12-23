@@ -1,9 +1,10 @@
 //! Copying a file to or from a runtime ([`Backend::transfer_file`]), in parts that
 //! `colab upload` and `colab download` carry (see [`crate::transfer`]).
 //!
-//! The credential slot is taken for each call of the CLI and not for the transfer, so a long one
-//! never keeps the user from switching accounts: the next call then fails, and the transfer
-//! with it.
+//! A transfer never keeps the user from changing accounts. The credential slot is taken for each
+//! call of the CLI, and since one part on a slow connection can hold it for longer than a change
+//! waits, a change stops the call. The call is made again afterwards, which fails, and the
+//! transfer with it, if another account is active then.
 
 use std::cell::Cell;
 use std::time::Duration;
@@ -11,13 +12,14 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::backend::{Events, RuntimeRef, make_run_id, target_name};
-use crate::cli::CliCommand;
+use crate::cli::{Cli, CliCommand};
 use crate::clock::CancelToken;
 use crate::error::{Error, ErrorKind, Result};
 use crate::paths::HostPath;
 use crate::transfer::*;
 
-use super::Inner;
+use super::slot::slot_read_making_way;
+use super::{Inner, SLOT_TIMEOUT};
 
 /// A part that did not get through is sent this often in all: a transfer of hundreds should not
 /// end with one lost connection.
@@ -37,6 +39,8 @@ struct Transfer<'a> {
     scratch: HostPath,
     /// Code has run on the runtime, so something may be left there.
     on_runtime: Cell<bool>,
+    /// A call ended without the runtime's answer, so what it asked for may have been done.
+    unanswered: Cell<bool>,
     events: &'a Events<TransferProgress>,
 }
 
@@ -68,6 +72,7 @@ impl Inner {
             scratch: self.layout(cancel)?.host_scratch().join(&id),
             id,
             on_runtime: Cell::default(),
+            unanswered: Cell::default(),
             events,
         };
         let result = match file.direction {
@@ -79,7 +84,8 @@ impl Inner {
         let _ = self.fs().remove(&transfer.scratch, &cleanup);
         let uploaded = result.is_ok() && file.direction == Direction::Upload;
         if !uploaded && transfer.on_runtime.get() {
-            let _ = transfer.run(DISCARD, vec![], &cleanup);
+            // The transfer is over for whoever waits for it, so not for a whole sign-in.
+            let _ = transfer.run_within(Some(SLOT_TIMEOUT), DISCARD, vec![], &cleanup);
         }
         result
     }
@@ -103,28 +109,56 @@ impl Transfer<'_> {
         });
     }
 
+    /// Has `ask` call the CLI, and again when an account change stopped it. `wait` bounds how long
+    /// that waits for a change to end.
+    fn call<T>(
+        &self,
+        wait: Option<Duration>,
+        cancel: &CancelToken,
+        ask: impl Fn(&Cli, &HostPath, &CancelToken) -> Result<T>,
+    ) -> Result<T> {
+        loop {
+            let (_guard, stop) = slot_read_making_way(&self.inner.slot, wait, cancel)?;
+            let (cli, state) = self.inner.cli_of(&self.target.account, cancel)?;
+            match ask(&cli, &state, &stop) {
+                Err(error) if error.is(ErrorKind::Cancelled) && !cancel.is_cancelled() => {
+                    self.unanswered.set(true);
+                }
+                result => return result,
+            }
+        }
+    }
+
     /// Runs one of the snippets of [`crate::transfer`] on the runtime.
     fn run(&self, code: &str, env: Vec<(&str, String)>, cancel: &CancelToken) -> Result<Value> {
-        let (_guard, cli, state) = self.inner.cli_for(&self.target.account, cancel)?;
+        self.run_within(None, code, env, cancel)
+    }
+
+    fn run_within(
+        &self,
+        wait: Option<Duration>,
+        code: &str,
+        env: Vec<(&str, String)>,
+        cancel: &CancelToken,
+    ) -> Result<Value> {
         let env: Vec<(String, String)> = env
             .into_iter()
             .chain([(ENV_STAGE, self.stage())])
             .map(|(key, value)| (key.to_owned(), value))
             .collect();
-        self.on_runtime.set(true);
-        let reply = cli.exec_json(
-            &state,
-            &self.session,
-            &env,
-            code,
-            SNIPPET_TIMEOUT_SECS,
-            cancel,
-        );
-        // It asks the runtime through the same address as an upload does.
-        check_reply(reply.map_err(|error| {
-            let detail = cleaned(&error.detail);
-            error.detail(detail)
-        })?)
+        let reply = self.call(wait, cancel, |cli, state, stop| {
+            self.on_runtime.set(true);
+            let reply = cli.exec_json(state, &self.session, &env, code, SNIPPET_TIMEOUT_SECS, stop);
+            // It asks the runtime through the same address as an upload does.
+            reply.map_err(|error| {
+                let detail = cleaned(&error.detail);
+                error.detail(detail)
+            })
+        });
+        if reply.as_ref().is_err_and(passes) {
+            self.unanswered.set(true);
+        }
+        check_reply(reply?)
     }
 
     /// Asks again while `again` says a failure can pass.
@@ -148,8 +182,7 @@ impl Transfer<'_> {
     /// Has the CLI carry one part. What it reports does not tell a lost connection from a
     /// refusal, so any failure to copy is tried again.
     fn copy(&self, cmd: &CliCommand, cancel: &CancelToken) -> Result<()> {
-        let (_guard, cli, state) = self.inner.cli_for(&self.target.account, cancel)?;
-        cli.copy(&state, cmd, cancel)
+        self.call(None, cancel, |cli, state, stop| cli.copy(state, cmd, stop))
     }
 
     fn copying<T>(&self, cancel: &CancelToken, ask: impl FnMut() -> Result<T>) -> Result<T> {
@@ -211,9 +244,9 @@ impl Transfer<'_> {
         let sha256 = source.finish()?;
         cancel.commit()?;
         // Once an answer got lost, no later failure tells whether the file is in its place.
-        let mut lost = false;
+        self.unanswered.set(false);
         self.retrying(passes, cancel, || {
-            let placed = self.run(
+            self.run(
                 PLACE_UPLOAD,
                 vec![
                     (ENV_PATH, remote.clone()),
@@ -222,18 +255,16 @@ impl Transfer<'_> {
                     (ENV_OVERWRITE, overwrite.clone()),
                 ],
                 cancel,
-            );
-            lost |= placed.as_ref().is_err_and(passes);
-            placed
+            )
         })
         .map_err(|error| {
-            if !lost {
+            if !self.unanswered.get() {
                 return error;
             }
-            let detail = format!(
-                "the file may be in its place all the same: {}",
-                error.detail
-            );
+            let mut detail = "the file may be in its place all the same".to_owned();
+            if !error.detail.is_empty() {
+                detail = format!("{detail}: {}", error.detail);
+            }
             error.detail(detail)
         })?;
         Ok(TransferOutcome {

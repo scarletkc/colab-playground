@@ -313,7 +313,8 @@ app, signs in or runs `colab`.
   there, where the file keeps its name. Left out, `--to` is `/content` for an upload, and the
   folder `ctl` runs in for a download. A path on this computer is relative to that folder, and one
   on the runtime to `/content`, where `exec` runs code too. On Windows, paths on this computer are
-  Windows paths, as anywhere else in the app.
+  Windows paths, as anywhere else in the app. A download whose name a file here cannot have, on
+  Windows one with a colon, is refused until `--to` names the file to write.
   - **What is there already:** a file at the destination is refused with `file_exists` unless
     `--overwrite` is given, also one that appears there during the copy. It is replaced in one
     step, once the new one has arrived whole, and the new one gets its permissions; until then,
@@ -332,9 +333,12 @@ app, signs in or runs `colab`.
     the account is switched (`account_not_active`) or the app quits before all of the file has
     arrived. After the last two, the parts it had on the runtime stay in its `/tmp` until the
     runtime ends. An upload to a mounted Google Drive whose runtime ends in the last step can
-    leave a hidden `.colab-playground-file-….part` there. If the connection is lost for good in
-    that step, the operation ends `failed` and its error says that the file may be in its place
-    all the same.
+    leave a hidden `.colab-playground-file-….part` there. If the connection is lost for good or
+    the account is switched in that step, the operation ends `failed` and its error says that the
+    file may be in its place all the same.
+  - **Account changes** do not wait for a copy: they stop what it is sending at that moment. The
+    copy waits until the change is done, also while the user signs in to another account, and
+    goes on if its own is still the active one.
 
   The preview holds `runtime` (as in `sessions`), `local_path`, `remote_path` (for an upload to a
   folder, that folder), `bytes` (`null` for a download), `replaces_file` (whether a file is at the
