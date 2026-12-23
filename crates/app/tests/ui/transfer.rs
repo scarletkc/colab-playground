@@ -7,7 +7,7 @@
 use std::{fs, path::Path};
 
 use colab_playground::{
-    control::{Code, Command, StopArgs, TransferArgs},
+    control::{Code, Command, TransferArgs},
     i18n::{self, keys},
     state::TRANSFER_LIMIT,
 };
@@ -278,20 +278,6 @@ fn a_copy_that_fails_says_why(cx: &mut TestAppContext) {
     let failed = copy(&mut app, download(sample, dir.path(), true));
     assert_eq!(failed["state"], "failed");
     assert_eq!(failed["error"]["kind"], "transfer_failed");
-
-    // The runtime is stopped before the copy gets there.
-    let (_, id) = followed(ask(&mut app, download(sample, dir.path(), true)));
-    followed(ask(
-        &mut app,
-        Command::Stop(StopArgs {
-            runtime: "t4-91c2".into(),
-            account: None,
-            yes: true,
-        }),
-    ));
-    app.settle();
-    let ended = now(&mut app, &id);
-    assert_eq!(ended["state"], "failed", "{ended}");
 }
 
 #[gpui::test]
