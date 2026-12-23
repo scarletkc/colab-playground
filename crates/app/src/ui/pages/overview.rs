@@ -7,7 +7,7 @@ use ely_gpui_component::{
     data_display::{Badge, Tone},
     feedback::{Alert, InlineMessage},
     forms::{Choice, Select},
-    layout::{Card, CardHeader, Page, ScrollArea, Well},
+    layout::{Card, CardHeader, ScrollArea, Well},
     lists::List,
     motion::Spinner,
     primitives::{Icon, IconName, Severity},
@@ -31,6 +31,7 @@ use crate::{
     },
     ui::{
         error_view,
+        page::Page,
         parts::{
             action_btn, captioned, col, figure, on_state, row, step_icon, step_spinner, wrap_row,
         },

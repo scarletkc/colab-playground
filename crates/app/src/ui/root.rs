@@ -11,14 +11,15 @@ use ely_gpui_component::{
     theme::{ActiveTheme, Mode, TextSize, Theme},
 };
 use gpui::{
-    AppContext, Context, Entity, FocusHandle, IntoElement, ParentElement, Render, Styled,
-    Subscription, Window, div, prelude::FluentBuilder as _,
+    App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    Render, Styled, Subscription, Window, div, prelude::FluentBuilder as _,
 };
 
 use crate::{
     i18n::keys,
+    menu,
     platform::{self, Chrome},
-    state::{AppState, WindowPlace},
+    state::{AppState, InputSlot, WindowPlace},
     ui::{Inputs, dialogs, overlays, pages, sidebar, tagged, titlebar},
 };
 
@@ -38,6 +39,31 @@ pub struct RootView {
     page_scroll: gpui::ScrollHandle,
     shown_route: crate::route::Route,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The close check, for every close (system, drawn, Cmd+W): whether the window may close now.
+/// While the tray icon shows, the window closes into the tray, keeping what the fields hold
+/// (`texts`). Otherwise the app quits, asking first while runtimes still bill, and the close
+/// itself never removes the window: quitting does.
+fn may_close(
+    state: &Entity<AppState>,
+    texts: impl FnOnce(&App) -> Vec<(InputSlot, String)>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    if state.read(cx).closes_to_tray() {
+        let place = WindowPlace {
+            bounds: window.window_bounds(),
+            display: window.display(cx).map(|display| display.id()),
+        };
+        let texts = texts(cx);
+        state.update(cx, |state, cx| {
+            state.window_closed_to_tray(place, texts, cx)
+        });
+        return true;
+    }
+    state.update(cx, |state, cx| state.request_quit(cx));
+    false
 }
 
 impl RootView {
@@ -136,32 +162,20 @@ impl RootView {
             ),
             fields: Default::default(),
         };
-        // Closing (system and drawn close alike) closes the window into the tray while its
-        // icon shows. Otherwise it quits, asking first while runtimes still bill, and the close
-        // itself never removes the window: quitting does. Ely keeps the check in a global, so
-        // it holds the state and this view weakly.
+        // Ely keeps the close check in a global, so it holds the state and this view weakly.
         let guard = state.downgrade();
         let root = cx.weak_entity();
         ely_gpui_component::shell::guard_close(window, cx, move |window, cx| {
             let Some(state) = guard.upgrade() else {
                 return false;
             };
-            if state.read(cx).closes_to_tray() {
-                let place = WindowPlace {
-                    bounds: window.window_bounds(),
-                    display: window.display(cx).map(|display| display.id()),
-                };
-                let texts = root
-                    .upgrade()
+            let root = root.clone();
+            let texts = move |cx: &App| {
+                root.upgrade()
                     .map(|root| root.read(cx).inputs.texts(cx))
-                    .unwrap_or_default();
-                state.update(cx, |state, cx| {
-                    state.window_closed_to_tray(place, texts, cx)
-                });
-                return true;
-            }
-            state.update(cx, |state, cx| state.request_quit(cx));
-            false
+                    .unwrap_or_default()
+            };
+            may_close(&state, texts, window, cx)
         });
         let subscriptions = vec![
             cx.observe(&state, |_, _, cx| cx.notify()),
@@ -203,6 +217,14 @@ impl RootView {
 
     pub fn focus_handle(&self) -> &FocusHandle {
         &self.focus
+    }
+
+    /// Closes the window as its close button does (Close Window in the macOS menu bar, Cmd+W).
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let texts = self.inputs.texts(cx);
+        if may_close(&self.state, move |_| texts, window, cx) {
+            window.remove_window();
+        }
     }
 
     /// Makes the open run form's text, secret and model fields, then applies the text
@@ -311,6 +333,12 @@ impl Render for RootView {
             self.shown_route = route;
             self.page_scroll.set_offset(gpui::Point::default());
         }
+        // Every size is in rems (Ely's and the app's alike), so the window's rem size zooms
+        // text, controls and the room they take together.
+        let rem = cx.theme().base_rem() * self.state.read(cx).zoom().scale();
+        if window.rem_size() != rem {
+            window.set_rem_size(rem);
+        }
         let chrome = platform::chrome(window.window_decorations());
         let title_bar = titlebar::render(chrome, window, cx);
         let handle = self.state.clone();
@@ -362,6 +390,15 @@ impl Render for RootView {
             .children(dialogs::render(state, &handle, &self.inputs, cx))
             .children(overlays::render(state, &handle, &self.inputs, cx))
             .child(ToastViewport::new("toasts", state.toaster()));
-        ResizeBorder::new().child(root)
+        // The window's own menu commands act on the window they are typed in.
+        let commands = div()
+            .size_full()
+            .on_action(
+                cx.listener(|this, _: &menu::CloseWindow, window, cx| this.close(window, cx)),
+            )
+            .on_action(|_: &menu::Minimize, window, _| window.minimize_window())
+            .on_action(|_: &menu::FillWindow, window, _| window.zoom_window())
+            .child(root);
+        ResizeBorder::new().child(commands)
     }
 }
