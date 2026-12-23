@@ -13,7 +13,7 @@ use ely_gpui_component::{
     buttons::{Button, ButtonVariant},
     feedback::InlineMessage,
     forms::{Choice, Input, Select, Switch},
-    layout::{Card, CardHeader, Page, Well},
+    layout::{Card, CardHeader, Well},
     lists::ListItem,
     primitives::{IconName, Severity},
     theme::{ActiveTheme, TextSize},
@@ -27,6 +27,7 @@ use crate::{
     state::{AppState, Load, RunForm, TargetLost},
     ui::{
         Inputs, error_view,
+        page::Page,
         parts::{action_btn, col, field, menu_box, row},
         provision_form,
         runtime_options::MIB_PER_GIB,

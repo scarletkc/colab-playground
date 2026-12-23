@@ -11,7 +11,7 @@ use ely_gpui_component::{
     data_display::{Badge, Tone},
     feedback::InlineMessage,
     forms::{Input, Switch},
-    layout::{Card, CardHeader, Page},
+    layout::{Card, CardHeader},
     primitives::{IconName, Severity, Tooltip},
     theme::{ActiveTheme, ControlSize, TextSize},
     typography::Caption,
@@ -28,6 +28,7 @@ use crate::{
     state::{AppState, Load, Op, PluginView, RunPhase, failed_op},
     ui::{
         Inputs, error_view,
+        page::Page,
         parts::{action_btn, figure, row, wrap_row},
         tagged,
     },

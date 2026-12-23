@@ -7,9 +7,9 @@ use ely_gpui_component::{
     buttons::{Button, ButtonVariant, CopyButton},
     data_display::{Badge, Tone},
     forms::{Choice, Select, Switch},
-    layout::Page,
     primitives::{IconName, Tooltip},
     settings::{SettingsRow, SettingsSection, ThemeSelector},
+    shell::{ZoomControl, ZoomStep},
     theme::{ActiveTheme, ContainerSize, ControlSize, TextSize},
     typography::{Caption, MiddleEllipsis},
 };
@@ -28,6 +28,7 @@ use crate::{
     ui::{
         Inputs, metrics,
         overlays::unsupported_reason,
+        page::Page,
         parts::{action_btn, row, wrap_row},
         tagged,
     },
@@ -42,6 +43,8 @@ pub const FILE_SELECTOR: &str = "settings-file";
 pub const FILE_PATH_SELECTOR: &str = "settings-file-path";
 pub const OPEN_FOLDER_SELECTOR: &str = "settings-file-open";
 pub const TRAY_SELECTOR: &str = "settings-tray";
+/// The interface size row's minus, percentage and plus.
+pub const ZOOM_SELECTOR: &str = "settings-zoom";
 pub const CONTROL_SELECTOR: &str = "settings-cli-control";
 pub const CONTROL_CHANGES_SELECTOR: &str = "settings-cli-changes";
 /// Selector around the program row's control (path and copy).
@@ -183,6 +186,17 @@ fn general(state: &AppState, handle: &Entity<AppState>, cx: &App) -> impl IntoEl
             })
         },
     );
+    let on_zoom = handle.clone();
+    let zoom = ZoomControl::new("settings-zoom-control").owned(
+        state.zoom().percent(),
+        move |step, _, cx| {
+            on_zoom.update(cx, |s, cx| match step {
+                ZoomStep::Out => s.zoom_out(cx),
+                ZoomStep::In => s.zoom_in(cx),
+                ZoomStep::Reset => s.reset_zoom(cx),
+            })
+        },
+    );
     let tray = tray_text(platform::tray_kind(), state.tray_status());
     SettingsSection::new(tr(cx, keys::SETTINGS_GENERAL_TITLE))
         .description(tr(cx, keys::SETTINGS_GENERAL_DESCRIPTION))
@@ -195,6 +209,11 @@ fn general(state: &AppState, handle: &Entity<AppState>, cx: &App) -> impl IntoEl
             SettingsRow::new(tr(cx, keys::SETTINGS_APPEARANCE_TITLE))
                 .description(tr(cx, keys::SETTINGS_APPEARANCE_DESCRIPTION))
                 .control(tagged(APPEARANCE_SELECTOR, appearance)),
+        )
+        .row(
+            SettingsRow::new(tr(cx, keys::SETTINGS_ZOOM_TITLE))
+                .description(tr(cx, keys::SETTINGS_ZOOM_DESCRIPTION))
+                .control(tagged(ZOOM_SELECTOR, zoom)),
         )
         .row(switch_row(
             TRAY_SELECTOR,

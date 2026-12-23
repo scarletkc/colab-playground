@@ -34,7 +34,7 @@ pub(super) struct WindowState {
     tray: TrayStatus,
     /// `Some` while the window is closed into the tray.
     hidden: Option<WindowPlace>,
-    /// Something needs the user while the window is closed (the quit prompt).
+    /// Something needs the window while it is out of sight (a page command, the quit prompt).
     show_requested: bool,
 }
 
@@ -116,19 +116,32 @@ impl AppState {
         self.window.hidden.take()
     }
 
-    /// Whether something asked for the window while it is closed.
+    /// Whether something asked for the window while it is out of sight.
     pub fn has_show_request(&self) -> bool {
         self.window.show_requested
     }
 
-    /// Whether something asked for the window while it is closed; asking once is enough.
+    /// Whether something asked for the window while it is out of sight; asking once is enough.
     pub fn take_show_request(&mut self) -> bool {
         std::mem::take(&mut self.window.show_requested)
     }
 
-    /// The quit prompt is open: a closed window opens again to show it.
+    /// Whether nobody sees the window: closed into the tray, minimised, or behind another app.
+    fn out_of_sight(&self, cx: &Context<Self>) -> bool {
+        self.window.hidden.is_some() || cx.active_window().is_none()
+    }
+
+    /// A command asked for a page or a form: a closed or minimised window comes back to show it.
+    pub(super) fn show_window(&mut self, cx: &mut Context<Self>) {
+        if self.out_of_sight(cx) {
+            self.window.show_requested = true;
+            cx.notify();
+        }
+    }
+
+    /// The quit prompt is open: a closed or minimised window comes back to show it.
     pub(super) fn show_quit_prompt(&mut self, cx: &mut Context<Self>) {
-        if self.window.hidden.is_some() && matches!(self.overlay, Some(Overlay::Quit(_))) {
+        if self.out_of_sight(cx) && matches!(self.overlay, Some(Overlay::Quit(_))) {
             self.window.show_requested = true;
             cx.notify();
         }

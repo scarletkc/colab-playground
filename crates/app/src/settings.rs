@@ -180,6 +180,63 @@ pub struct Settings {
         skip_serializing_if = "BTreeSet::is_empty"
     )]
     pub overview_hidden: BTreeSet<String>,
+    /// How large the window draws text and controls, in percent (see [`ZOOM_STEPS`]).
+    #[serde(default, deserialize_with = "lenient")]
+    pub zoom: Zoom,
+}
+
+/// The sizes the window can be zoomed to, in percent: the steps of Ely's zoom control, so the
+/// control in Settings and the shortcuts walk the same scale.
+pub const ZOOM_STEPS: [u32; 11] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200];
+
+/// The size everything is drawn at when the user changed nothing.
+pub const ZOOM_DEFAULT: u32 = 100;
+
+/// A zoom in percent; one that is not on the scale (a hand-edited file) reads as 100%.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Zoom(u32);
+
+impl Default for Zoom {
+    fn default() -> Self {
+        Zoom(ZOOM_DEFAULT)
+    }
+}
+
+impl Zoom {
+    pub fn percent(self) -> u32 {
+        if ZOOM_STEPS.contains(&self.0) {
+            self.0
+        } else {
+            ZOOM_DEFAULT
+        }
+    }
+
+    /// The step larger than this one, or `None` at the largest.
+    pub fn larger(self) -> Option<Zoom> {
+        let current = self.percent();
+        ZOOM_STEPS
+            .iter()
+            .copied()
+            .find(|step| *step > current)
+            .map(Zoom)
+    }
+
+    /// The step smaller than this one, or `None` at the smallest.
+    pub fn smaller(self) -> Option<Zoom> {
+        let current = self.percent();
+        ZOOM_STEPS
+            .iter()
+            .rev()
+            .copied()
+            .find(|step| *step < current)
+            .map(Zoom)
+    }
+
+    /// What the window's rem size is multiplied by.
+    pub fn scale(self) -> f32 {
+        self.percent() as f32 / ZOOM_DEFAULT as f32
+    }
 }
 
 /// A switch that is on unless the user turned it off.
@@ -507,7 +564,7 @@ mod tests {
 
     use super::{
         AppearancePref, LanguagePref, LoadOutcome, SETTINGS_FILE, Settings, SettingsStore,
-        config_dir,
+        ZOOM_DEFAULT, ZOOM_STEPS, config_dir,
     };
 
     fn store() -> (tempfile::TempDir, SettingsStore) {
@@ -713,5 +770,32 @@ mod tests {
             );
         }
         assert_eq!(LanguagePref::from_value("de-DE"), None);
+    }
+
+    #[test]
+    fn zoom_walks_the_scale_and_stops_at_its_ends() {
+        let zoom = Settings::default().zoom;
+        assert_eq!(zoom.percent(), ZOOM_DEFAULT);
+        assert_eq!(zoom.larger().map(|z| z.percent()), Some(110));
+        assert_eq!(zoom.smaller().map(|z| z.percent()), Some(90));
+        let mut largest = zoom;
+        while let Some(next) = largest.larger() {
+            largest = next;
+        }
+        assert_eq!(Some(&largest.percent()), ZOOM_STEPS.last());
+        let mut smallest = zoom;
+        while let Some(next) = smallest.smaller() {
+            smallest = next;
+        }
+        assert_eq!(Some(&smallest.percent()), ZOOM_STEPS.first());
+    }
+
+    #[test]
+    fn a_zoom_off_the_scale_reads_as_the_default() {
+        let read = |json: &str| Settings::from_json(json).expect("an object").zoom.percent();
+        assert_eq!(read(r#"{"zoom": 125}"#), 125);
+        assert_eq!(read(r#"{"zoom": 333}"#), ZOOM_DEFAULT);
+        assert_eq!(read(r#"{"zoom": "big"}"#), ZOOM_DEFAULT);
+        assert_eq!(read("{}"), ZOOM_DEFAULT);
     }
 }

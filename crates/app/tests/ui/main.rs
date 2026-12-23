@@ -23,6 +23,7 @@ mod plugins;
 mod quit;
 mod sessions;
 mod settings_page;
+mod shortcuts;
 mod titlebar;
 mod tray;
 mod updates;
