@@ -100,7 +100,14 @@ impl Clock for ManualClock {
 /// Cloning shares the state. Work with a point of no return [commits](CancelToken::commit)
 /// there, and a cancel after that no longer applies.
 #[derive(Debug, Clone, Default)]
-pub struct CancelToken(Arc<AtomicU8>);
+pub struct CancelToken(Arc<Cancelling>);
+
+#[derive(Debug, Default)]
+struct Cancelling {
+    state: AtomicU8,
+    /// Tokens whose cancel applies to this one too.
+    follows: Vec<CancelToken>,
+}
 
 const LIVE: u8 = 0;
 const CANCELLED: u8 = 1;
@@ -111,10 +118,21 @@ impl CancelToken {
         CancelToken::default()
     }
 
+    /// A token that a cancel of any of `tokens` cancels, and that leaves them as they are when it
+    /// is cancelled itself. For work without a point of no return: a commit would not hold off
+    /// theirs.
+    pub(crate) fn following(tokens: &[&CancelToken]) -> Self {
+        CancelToken(Arc::new(Cancelling {
+            state: AtomicU8::default(),
+            follows: tokens.iter().copied().cloned().collect(),
+        }))
+    }
+
     /// Idempotent. False when the work has already committed: it runs to its end.
     pub fn cancel(&self) -> bool {
         match self
             .0
+            .state
             .compare_exchange(LIVE, CANCELLED, Ordering::SeqCst, Ordering::SeqCst)
         {
             Ok(_) => true,
@@ -124,7 +142,8 @@ impl CancelToken {
 
     /// True once [`CancelToken::cancel`] has taken effect on any clone.
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::SeqCst) == CANCELLED
+        self.0.state.load(Ordering::SeqCst) == CANCELLED
+            || self.0.follows.iter().any(CancelToken::is_cancelled)
     }
 
     /// The work's point of no return: from here on it finishes whatever a cancel says, and the
@@ -134,6 +153,7 @@ impl CancelToken {
     pub fn commit(&self) -> Result<()> {
         match self
             .0
+            .state
             .compare_exchange(LIVE, COMMITTED, Ordering::SeqCst, Ordering::SeqCst)
         {
             Ok(_) => Ok(()),

@@ -130,6 +130,26 @@ pub fn make_executable(_: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Lets the same people read and write `file` as the one at `like`, if there is one. Only unix
+/// keeps that in a file's permissions; elsewhere this does nothing.
+#[cfg(unix)]
+pub(crate) fn share_like(file: &std::fs::File, like: &std::path::Path) {
+    if let Ok(found) = std::fs::metadata(like) {
+        let _ = file.set_permissions(found.permissions());
+    }
+}
+
+/// Lets the same people read and write `file` as the one at `like`, if there is one. Only unix
+/// keeps that in a file's permissions; elsewhere this does nothing.
+#[cfg(not(unix))]
+pub(crate) fn share_like(_: &std::fs::File, _: &std::path::Path) {}
+
+/// Whether a file here cannot be named `name` although it reads as one name: to Windows, a colon
+/// makes `log-12:30.txt` a stream of the file `log-12`, which it makes to put it there.
+pub(crate) fn names_a_stream(name: &std::ffi::OsStr) -> bool {
+    cfg!(windows) && name.to_string_lossy().contains(':')
+}
+
 /// The `bash -lc` string shared by every invocation; see the module docs.
 /// (`base64 -D` is the spelling of older macOS releases.)
 pub const BOOTSTRAP: &str = r#"eval "$(printf %s "$1" | { base64 -d 2>/dev/null || base64 -D; })""#;
@@ -1396,6 +1416,11 @@ impl LineDecoder {
 
     fn push(&mut self, bytes: &[u8], out: &mut Vec<String>) {
         self.pending.extend_from_slice(bytes);
+        // Nothing ends here, and looking through all of a long line again for each piece of it
+        // would take minutes for a file that comes as one.
+        if self.utf16 != Some(true) && !bytes.contains(&b'\n') {
+            return;
+        }
         if self.utf16.is_none() {
             self.utf16 = detect_utf16(&self.pending);
         }
@@ -1426,7 +1451,8 @@ impl LineDecoder {
         if self.pending.is_empty() {
             return None;
         }
-        Some(decode_line(&self.pending, self.utf16.unwrap_or(false)))
+        let utf16 = self.utf16.or_else(|| detect_utf16(&self.pending));
+        Some(decode_line(&self.pending, utf16.unwrap_or(false)))
     }
 }
 
@@ -2001,6 +2027,9 @@ mod tests {
         let mut with_bom = vec![0xff, 0xfe];
         with_bom.extend(utf16le("Ubuntu\r\n"));
         assert_eq!(decode_all(true, &with_bom, 4096), ["Ubuntu"]);
+        for chunk in [1, 2, 3, 4096] {
+            assert_eq!(decode_all(true, &utf16le("Ubuntu"), chunk), ["Ubuntu"]);
+        }
     }
 
     #[test]
@@ -2010,6 +2039,15 @@ mod tests {
         decoder.push(b"\x1eCPG-PGID 1234\nerr", &mut lines);
         assert_eq!(lines, ["\x1eCPG-PGID 1234"]);
         assert_eq!(decoder.finish().as_deref(), Some("err"));
+    }
+
+    #[test]
+    fn a_line_as_long_as_a_file_is_put_together_from_its_pieces() {
+        // It would take minutes if the whole line were looked through again for each piece.
+        let line = "a".repeat(16 * 1024 * 1024);
+        let bytes = format!("{line}\nend\n");
+        let lines = decode_all(true, bytes.as_bytes(), 8192);
+        assert!(lines == [line.as_str(), "end"]);
     }
 
     #[test]

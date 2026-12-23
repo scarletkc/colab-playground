@@ -44,6 +44,12 @@ impl<'a> HostFs<'a> {
 
     /// Reads a text file; `None` if it does not exist.
     pub fn read(&self, path: &HostPath, cancel: &CancelToken) -> Result<Option<String>> {
+        let bytes = self.read_bytes(path, cancel)?;
+        Ok(bytes.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
+    }
+
+    /// Reads a file as it is; `None` if it does not exist.
+    pub fn read_bytes(&self, path: &HostPath, cancel: &CancelToken) -> Result<Option<Vec<u8>>> {
         if self.host.is_local_posix() {
             if cancel.is_cancelled() {
                 return Err(Error::cancelled());
@@ -64,7 +70,7 @@ impl<'a> HostFs<'a> {
                 Err(e) => return Err(Error::new(ErrorKind::Io).detail(e.to_string())),
             }
             return match std::fs::read(path.as_str()) {
-                Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+                Ok(bytes) => Ok(Some(bytes)),
                 Err(e)
                     if matches!(
                         e.kind(),
@@ -92,7 +98,7 @@ impl<'a> HostFs<'a> {
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(b64.trim())
                     .map_err(|e| Error::new(ErrorKind::Parse).detail(e.to_string()))?;
-                Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+                Ok(Some(bytes))
             }
             Some(3) => Ok(None),
             _ => Err(Error::new(ErrorKind::Io).detail(tail(&out.stderr, 300))),
@@ -176,6 +182,10 @@ mod tests {
         assert_eq!(
             fs.read(&file, &cancel).unwrap().as_deref(),
             Some("hi \u{fffd} there")
+        );
+        assert_eq!(
+            fs.read_bytes(&file, &cancel).unwrap().as_deref(),
+            Some(&b"hi \xff there"[..])
         );
 
         let dir_path = HostPath::new(dir.path().to_string_lossy().as_ref());

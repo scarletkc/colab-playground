@@ -1,6 +1,7 @@
 //! What `colab-playground ctl` may change: starting and stopping runtimes, extending or setting
-//! their auto-stop, forwarding their ports, running code and plugins on them, refreshing what the
-//! app shows, switching accounts, and the operations that follow those changes.
+//! their auto-stop, forwarding their ports, running code and plugins on them, copying files to and
+//! from them, refreshing what the app shows, switching accounts, and the operations that follow
+//! those changes.
 //! A command that changes something changes nothing without `yes`: it answers with what it
 //! would do, from what the window's own confirmation shows, or is refused with the code the
 //! change would get. A start goes through the New session dialog's provision, a plugin through
@@ -80,8 +81,10 @@ impl Refusal {
 
 mod exec;
 mod plugin;
+mod transfer;
 
 pub use exec::{CODE_POLL, OUTPUT_KEPT, RUNNING_CODE_LIMIT};
+pub use transfer::TRANSFER_LIMIT;
 
 pub(crate) struct Operations {
     /// The random part of this run's ids.
@@ -157,6 +160,7 @@ struct Operation {
 enum Kind {
     Exec(exec::Exec),
     RunPlugin(plugin::Run),
+    Transfer(transfer::Transfer),
     Start {
         name: String,
         accelerator: Accelerator,
@@ -322,6 +326,8 @@ struct OperationAnswer<'a> {
 enum KindAnswer<'a> {
     Exec(exec::ExecAnswer<'a>),
     RunPlugin(Box<plugin::RunAnswer<'a>>),
+    Upload(transfer::TransferAnswer<'a>),
+    Download(transfer::TransferAnswer<'a>),
     Start {
         runtime: NewRuntime<'a>,
         progress: &'a [ProvisionEvent],
@@ -591,8 +597,8 @@ impl AppState {
     }
 
     /// The active account and its email, or why nothing tied to it can happen now: a start, or
-    /// extending, setting an auto-stop on, forwarding or running code or a plugin on one of its
-    /// runtimes.
+    /// extending, setting an auto-stop on, forwarding, running code or a plugin on or copying a
+    /// file to or from one of its runtimes.
     fn active_account(&self) -> Result<(AccountId, Option<String>), Refusal> {
         self.changes_refusal()?;
         // What is tied to the active account would run under a switch or sign-in opened before
@@ -656,8 +662,8 @@ impl AppState {
                 Code::AccountNotActive,
                 format!(
                     "{label} is on {}, and the active account is {}. Extending, setting an \
-                     auto-stop, forwarding and running code or a plugin need the runtime's \
-                     account to be the active one; `switch-account` switches to it",
+                     auto-stop, forwarding, running code or a plugin and copying files need the \
+                     runtime's account to be the active one; `switch-account` switches to it",
                     runtime
                         .account_email
                         .as_deref()
@@ -1410,7 +1416,7 @@ impl AppState {
     }
 
     /// `cancel`: stops a start that is under way, which gives back any runtime it got, code that
-    /// runs, or a plugin's run.
+    /// runs, a plugin's run, or a file's copy.
     pub(super) fn control_cancel(
         &mut self,
         args: CancelArgs,
@@ -1431,7 +1437,7 @@ impl AppState {
             );
         }
         match &operation.kind {
-            Kind::Exec(_) | Kind::Start { .. } | Kind::RunPlugin(_) => {}
+            Kind::Exec(_) | Kind::Start { .. } | Kind::RunPlugin(_) | Kind::Transfer(_) => {}
             Kind::Stop { .. } => {
                 return Refusal::err(
                     Code::NotCancellable,
@@ -1467,6 +1473,7 @@ impl AppState {
         let name = match &operation.kind {
             Kind::Exec(_) => return self.control_cancel_exec(&args.id, cx),
             Kind::RunPlugin(_) => return self.control_cancel_run(&args.id, cx),
+            Kind::Transfer(_) => return self.control_cancel_transfer(&args.id, cx),
             Kind::Start { name, .. } => name.clone(),
             _ => unreachable!(),
         };
@@ -1655,6 +1662,7 @@ impl AppState {
             Kind::RunPlugin(run) => {
                 KindAnswer::RunPlugin(Box::new(self.run_answer(operation, run)))
             }
+            Kind::Transfer(transfer) => transfer.answer(),
             Kind::Start {
                 name,
                 accelerator,
@@ -1720,6 +1728,7 @@ impl AppState {
                     Kind::Exec(exec) => exec.cancelling(),
                     // The app runs one plugin at a time, so the one that runs is this one.
                     Kind::RunPlugin(_) => self.is_cancelling_run(),
+                    Kind::Transfer(_) => self.is_cancelling_transfer(&operation.id),
                     _ => false,
                 },
             kind,

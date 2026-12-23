@@ -14,12 +14,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use colab_playground_core::{backend::BackendKind as Flavor, paths::write_atomic};
+use colab_playground_core::{
+    backend::BackendKind as Flavor, paths::write_atomic, transfer::Looked,
+};
 use futures::{
     StreamExt,
-    channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
+    channel::{
+        mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
+        oneshot,
+    },
 };
-use gpui::{App, Entity, Global};
+use gpui::{App, AsyncApp, Entity, Global, WeakEntity};
 
 use super::{
     Code, Command, Endpoint, MAX_REQUEST_BYTES, PROTOCOL_VERSION, Response, Token, ctl,
@@ -450,22 +455,64 @@ pub fn serve(service: Service, state: Entity<AppState>, cx: &mut App) {
     let state = state.downgrade();
     cx.spawn(async move |cx| {
         while let Some(job) = jobs.next().await {
-            if !job.take() {
-                log::warn!(
-                    "control: left {} undone; nobody waits for its answer any more",
-                    job.command.name()
-                );
+            // Nothing on a disk is looked at for a program that may not have the file copied.
+            let looks = job.command.copies_file()
+                && cx.update(|cx| {
+                    state
+                        .upgrade()
+                        .is_some_and(|state| state.read(cx).allows_cli_changes())
+                });
+            if !looks {
+                do_job(job, None, &state, cx);
                 continue;
             }
-            let response = cx.update(|cx| match state.upgrade() {
-                Some(state) => answer(job.command, &state, cx),
-                None => Response::failure(None, Code::Quitting, None),
-            });
-            // The listener is gone only when the app is on its way out.
-            let _ = job.reply.send(response);
+            // Beside this loop, which has to be free again once the listener has answered
+            // `timeout` for a share that is gone.
+            let state = state.clone();
+            cx.spawn(async move |cx| {
+                let looked = look(job.command.clone()).await;
+                do_job(job, looked, &state, cx);
+            })
+            .detach();
         }
     })
     .detach();
+}
+
+/// [`Command::look`] on a thread of its own, as it can take as long as a disk or a share does.
+async fn look(command: Command) -> Option<colab_playground_core::Result<Looked>> {
+    let (found, looked) = oneshot::channel();
+    let looking = thread::Builder::new()
+        .name("control-look".into())
+        .spawn(move || {
+            let _ = found.send(command.look());
+        });
+    if let Err(error) = looking {
+        log::error!("control: could not look at the file to copy: {error}");
+    }
+    looked.await.ok().flatten()
+}
+
+/// Does what `job` asks and answers it, unless nobody waits for that any more.
+fn do_job(
+    job: Job,
+    looked: Option<colab_playground_core::Result<Looked>>,
+    state: &WeakEntity<AppState>,
+    cx: &mut AsyncApp,
+) {
+    if !job.take() {
+        log::warn!(
+            "control: left {} undone; nobody waits for its answer any more",
+            job.command.name()
+        );
+        return;
+    }
+    let response = cx.update(|cx| match state.upgrade() {
+        Some(state) => answer(job.command, looked, &state, cx),
+        None => Response::failure(None, Code::Quitting, None),
+    });
+    // The listener is gone only when the app is on its way out.
+    let _ = job.reply.send(response);
 }
 
 /// Marks the app as on its way out (or back, when restarting into an update failed).
@@ -475,8 +522,14 @@ pub fn mark_quitting(quitting: bool, cx: &App) {
     }
 }
 
-/// The answer to `command` from what the app shows now, after doing what it asks.
-pub fn answer(command: Command, state: &Entity<AppState>, cx: &mut App) -> Response {
+/// The answer to `command` from what the app shows now, after doing what it asks. `looked` is
+/// what [`Command::look`] found.
+pub fn answer(
+    command: Command,
+    looked: Option<colab_playground_core::Result<Looked>>,
+    state: &Entity<AppState>,
+    cx: &mut App,
+) -> Response {
     let flavor = state.read(cx).flavor();
     let quitting = cx
         .try_global::<Quitting>()
@@ -488,7 +541,7 @@ pub fn answer(command: Command, state: &Entity<AppState>, cx: &mut App) -> Respo
         crate::app::show_main_window(cx);
         return Response::success(flavor, serde_json::json!({}));
     }
-    state.update(cx, |state, cx| state.control_answer(command, cx))
+    state.update(cx, |state, cx| state.control_answer(command, looked, cx))
 }
 
 #[cfg(test)]

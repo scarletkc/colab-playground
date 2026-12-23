@@ -50,13 +50,6 @@ allow changes.
   looks at. The app already keeps running behind its tray icon once its window is closed
   ([USAGE.md](USAGE.md#closing-the-window)), but it always starts with one, and it needs a desktop
   to show the icon.
-- **Transferring files** to and from a runtime, beside running code there (`exec`). `colab
-  upload` and `colab download` put the runtime's proxy token in the text of an HTTP error, so
-  their errors must be cleaned before they reach an answer or a log. Before building it, look at
-  Google's [colab-mcp](https://github.com/googlecolab/colab-mcp), an MCP server that bridges a
-  local agent to a Colab session open in the browser: compare its tool names and how it runs code
-  with `exec` and `run_code`, and say in
-  [COMMAND_LINE.md](COMMAND_LINE.md#control-from-an-mcp-client) how the two differ.
 
 ### Plugins worth writing
 

@@ -67,7 +67,9 @@ fn changes_allowed(settings: &str, scenario: MockScenario) -> Options {
 
 pub(crate) fn ask(app: &mut TestApp<'_>, command: Command) -> Response {
     let state = app.state.clone();
-    app.cx.update(|_, cx| control::answer(command, &state, cx))
+    let looked = command.look();
+    app.cx
+        .update(|_, cx| control::answer(command, looked, &state, cx))
 }
 
 pub(crate) fn data(response: Response) -> Value {
@@ -339,7 +341,7 @@ fn unknown_is_never_reported_as_empty_or_zero(cx: &mut TestAppContext) {
     let launch = Launch::new(cx, allowed(MockScenario::demo()));
     let answer = |cx: &mut TestAppContext, command| {
         let state = launch.state.clone();
-        cx.update(|cx| control::answer(command, &state, cx))
+        cx.update(|cx| control::answer(command, None, &state, cx))
     };
     let sessions = data(answer(cx, Command::Sessions));
     assert!(
@@ -433,7 +435,7 @@ fn values_the_window_marks_stale_are_marked_stale(cx: &mut TestAppContext) {
 }
 
 /// Owns a fresh folder and serves requests from `app`, as `main` and `app::run` do.
-fn serving(app: &mut TestApp<'_>) -> (TempDir, Owner) {
+pub(crate) fn serving(app: &mut TestApp<'_>) -> (TempDir, Owner) {
     let dir = tempfile::tempdir().expect("a temp dir");
     let Claim::Owner(mut owner) =
         control::claim_within(dir.path(), Flavor::Mock, Duration::from_millis(300))
@@ -1175,7 +1177,7 @@ fn what_is_not_loaded_yet_is_not_ready_rather_than_absent(cx: &mut TestAppContex
     let launch = Launch::new(cx, changes_allowed(CHANGES_ALLOWED, MockScenario::demo()));
     let answer = |cx: &mut TestAppContext, command| {
         let state = launch.state.clone();
-        cx.update(|cx| control::answer(command, &state, cx))
+        cx.update(|cx| control::answer(command, None, &state, cx))
     };
     assert_eq!(refusal(answer(cx, start(None, None, true))), Code::NotReady);
     assert_eq!(

@@ -15,6 +15,7 @@ use colab_playground_core::{
     guard::{Concern, GuardPolicy},
     plugins::{InputValue, LocalizedText, PluginInfo, PluginSource},
     sessions::Accelerator,
+    transfer::Looked,
     tunnel::TunnelInfo,
     usage::{BalancePoint, UsageSnapshot},
 };
@@ -32,7 +33,9 @@ mod changes;
 
 pub(super) use changes::Operations;
 use changes::Refusal;
-pub use changes::{CODE_POLL, ENDED_OPERATIONS_KEPT, OUTPUT_KEPT, RUNNING_CODE_LIMIT};
+pub use changes::{
+    CODE_POLL, ENDED_OPERATIONS_KEPT, OUTPUT_KEPT, RUNNING_CODE_LIMIT, TRANSFER_LIMIT,
+};
 
 /// A value the app loads, as `{"state": ...}` with the value's fields beside it when ready.
 #[derive(Serialize)]
@@ -210,8 +213,14 @@ impl AppState {
         cx.notify();
     }
 
-    /// The answer to a command, after doing what it asks, or why there is none.
-    pub fn control_answer(&mut self, command: Command, cx: &mut Context<Self>) -> Response {
+    /// The answer to a command, after doing what it asks, or why there is none. `looked` is what
+    /// [`Command::look`] found.
+    pub fn control_answer(
+        &mut self,
+        command: Command,
+        looked: Option<colab_playground_core::Result<Looked>>,
+        cx: &mut Context<Self>,
+    ) -> Response {
         let flavor = self.flavor();
         let turned_off = |code, message, setting, cx: &App| {
             let message = tr_args(
@@ -263,6 +272,9 @@ impl AppState {
             Command::Cancel(args) => self.control_cancel(args, cx),
             Command::Exec(args) => self.control_exec(args, cx),
             Command::RunPlugin(args) => self.control_run_plugin(args, cx),
+            Command::Upload(args) | Command::Download(args) => {
+                self.control_transfer(args, looked, cx)
+            }
             Command::Activate => Ok(serde_json::json!({})),
         };
         match data {
@@ -313,6 +325,7 @@ impl AppState {
             ("starting_runtime", self.is_provisioning()),
             ("deploying", ops.is_running(Op::PluginRun)),
             ("running_code", self.running_code() > 0),
+            ("copying_files", self.copying_files() > 0),
             (
                 "stopping_runtimes",
                 ops.any_of(|op| matches!(op, Op::Stop(_) | Op::StopAll)),

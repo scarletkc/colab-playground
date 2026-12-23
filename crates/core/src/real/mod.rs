@@ -5,7 +5,9 @@
 //! `new`, `exec`, `stop`, tunnels) depend on which account is in the CLI's
 //! single credential slot, so they take it shared and check that their
 //! account is the active one (`AccountNotActive` otherwise). Switching,
-//! adopting and adding accounts take it exclusively. Helper operations that
+//! adopting and adding accounts take it exclusively, and wait for the shared
+//! ones only briefly: copying a file can take hours, so it makes way for them
+//! (see [`transfer`]). Helper operations that
 //! use saved (vault) credentials — usage, listing and releasing runtimes of any
 //! account — need no lock.
 
@@ -14,6 +16,7 @@ mod login;
 mod provisioning;
 mod runs;
 mod slot;
+mod transfer;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -37,6 +40,7 @@ use crate::paths::{DataLayout, HostPath};
 use crate::plugins::{PluginStore, clear_staging};
 use crate::provision;
 use crate::sessions::{Ledger, StopReason, TrackedSession};
+use crate::transfer::Downloads;
 use crate::tunnel::TunnelManager;
 use crate::usage::AccountUsage;
 use crate::watchdog;
@@ -113,6 +117,7 @@ struct Inner {
     keepalive: HostKeepalive,
     /// Runs connecting Google Drive that wait for the user's consent.
     drive_consents: drive::Consents,
+    downloads: Downloads,
 }
 
 #[derive(Clone)]
@@ -171,6 +176,7 @@ impl RealBackend {
                 tunnels: TunnelManager::new(),
                 login_active: AtomicBool::new(false),
                 drive_consents: drive::Consents::default(),
+                downloads: Downloads::default(),
             }),
         })
     }
@@ -289,6 +295,12 @@ impl Inner {
         cancel: &CancelToken,
     ) -> Result<(ReadGuard, Cli, HostPath)> {
         let guard = slot_read(&self.slot, SLOT_TIMEOUT)?;
+        let (cli, state) = self.cli_of(account, cancel)?;
+        Ok((guard, cli, state))
+    }
+
+    /// [`Inner::cli_for`] for who holds the slot already.
+    fn cli_of(&self, account: &AccountId, cancel: &CancelToken) -> Result<(Cli, HostPath)> {
         match self.active(cancel)? {
             Some(a) if &a == account => {}
             Some(_) | None => {
@@ -296,7 +308,7 @@ impl Inner {
             }
         }
         let state = self.layout(cancel)?.account_state(account);
-        Ok((guard, self.cli()?, state))
+        Ok((self.cli()?, state))
     }
 
     fn active_cli(&self, cancel: &CancelToken) -> Result<(ReadGuard, Cli, HostPath, AccountId)> {

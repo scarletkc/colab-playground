@@ -199,6 +199,28 @@ when changing either.
   running, since the CLI does not interrupt the kernel. Plugin runs and
   `ctl exec` both start their work as a process of its own for these reasons.
 
+## `colab upload` and `colab download`
+
+From the CLI's source, 0.8.0 and 0.8.1, where nothing else is said.
+
+- Each is one request to Jupyter's file API (`/api/contents/<path>`) with the whole file in it as
+  base64, and in the CLI's memory. The path starts at the runtime's `/`, with or without a slash in
+  front: `colab upload a.txt a.txt` writes `/a.txt`, not `/content/a.txt`.
+- **An HTTP or connection error prints the address with the runtime's proxy token in it**
+  (`… for url: https://…?authuser=0&colab-runtime-proxy-token=…`), on **stdout**, with exit code
+  1. Changes merged after 0.8.1 (google-colab-cli#335 and #347) leave it out. An uncaught
+  exception is printed as a traceback that can break a long line anywhere, inside the token too,
+  so keep what is known to be free of it instead of searching for the token.
+- A runtime refuses a request larger than 100 MiB with HTTP 400, which is a file of about 75 MiB
+  (reported in google-colab-cli#272).
+- The 30 s connect timeout that 0.8.1 brought also covers sending the request's body, so a large
+  file on a slow connection fails however well it goes (google-colab-cli#297).
+- An upload to a folder that is missing fails with HTTP 500, and Jupyter can refuse a path with a
+  hidden folder or file in it. A download of a folder is refused.
+- `download` writes a notebook (`.ipynb`) as JSON formatted anew, so it is not the same file byte
+  for byte.
+- Both open their local file from where the CLI runs, which is inside WSL on Windows.
+
 ## `colab ssh`
 
 - **It needs 0.8.1 or later:** since 2026-12-02, Colab runtimes reject

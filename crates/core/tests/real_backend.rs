@@ -28,6 +28,7 @@ use colab_playground_core::plugins::InputValue;
 use colab_playground_core::provision::{ProvisionEvent, ProvisionSpec, WATCHDOG_ATTEMPTS};
 use colab_playground_core::real::{RealBackend, RealConfig};
 use colab_playground_core::sessions::{Accelerator, StopReason, WatchdogInfo};
+use colab_playground_core::transfer::{Direction, FileTransfer, TransferOutcome, TransferProgress};
 use colab_playground_core::tunnel::{TunnelEvent, TunnelSpec, TunnelState};
 use colab_playground_core::vm::RunState;
 use colab_playground_core::{
@@ -2974,7 +2975,6 @@ fn a_runtime_the_cli_started_before_its_account_was_adopted_runs_since_it_was_re
 // for the runtime's, so the code is a process on this computer. Linux only, as the runtime: the
 // snippets read `/proc`.
 
-#[cfg(target_os = "linux")]
 fn listed_ref(f: &Fixture, name: &str) -> RuntimeRef {
     f.b.runtimes(&nc())
         .unwrap()
@@ -3705,4 +3705,547 @@ fn lagging_rate_after_stop_does_not_corrupt_persisted_measured_rate() {
     assert_eq!(refreshed.len(), 1, "{refreshed:?}");
     assert_eq!(refreshed[0].reading.cu_per_hour, 1.76);
     assert!(refreshed[0].reading.at > persisted[0].reading.at);
+}
+
+// ---- files copied to and from a runtime. The fake keeps a runtime's files in a folder, where
+// the snippets run for real.
+
+const MIB: usize = 1024 * 1024;
+
+fn file_to(local: &Path, remote: &str) -> FileTransfer {
+    FileTransfer {
+        direction: Direction::Upload,
+        local: local.to_owned(),
+        remote: remote.into(),
+        overwrite: false,
+    }
+}
+
+fn file_from(remote: &str, local: &Path) -> FileTransfer {
+    FileTransfer {
+        direction: Direction::Download,
+        ..file_to(local, remote)
+    }
+}
+
+fn replacing(file: FileTransfer) -> FileTransfer {
+    FileTransfer {
+        overwrite: true,
+        ..file
+    }
+}
+
+/// A fixture with the runtime `box`, the folder that stands for its `/`, and a folder of the
+/// user's on this computer.
+fn with_files() -> (Fixture, RuntimeRef, PathBuf, PathBuf) {
+    let f = fixture();
+    f.adopt_alice();
+    f.provision("box", Accelerator::None);
+    let target = listed_ref(&f, "box");
+    let vm = f.state.join("vm").join(&target.endpoint);
+    let here = f.root.join("here");
+    std::fs::create_dir_all(vm.join("content")).unwrap();
+    std::fs::create_dir_all(&here).unwrap();
+    (f, target, vm, here)
+}
+
+fn copy(
+    f: &Fixture,
+    target: &RuntimeRef,
+    file: &FileTransfer,
+) -> (Result<TransferOutcome, Error>, Vec<TransferProgress>) {
+    let (tx, rx) = channel();
+    let outcome = f.b.transfer_file(target, file, tx, &nc());
+    (outcome, rx.try_iter().collect())
+}
+
+/// Copies `file`, and does `meanwhile` while the CLI carries its first part.
+fn copy_while(
+    f: &Fixture,
+    target: &RuntimeRef,
+    file: &FileTransfer,
+    meanwhile: impl FnOnce(&CancelToken),
+) -> Result<TransferOutcome, Error> {
+    let command = match file.direction {
+        Direction::Upload => "upload",
+        Direction::Download => "download",
+    };
+    let asked = || {
+        f.argv_calls()
+            .iter()
+            .filter(|call| call.iter().any(|arg| arg == command))
+            .count()
+    };
+    let before = asked();
+    f.knob("transfer_hold", json!(true));
+    let cancel = nc();
+    std::thread::scope(|scope| {
+        let (tx, _rx) = channel();
+        let copying = scope.spawn(|| f.b.transfer_file(target, file, tx, &cancel));
+        wait_until(60, "the CLI was never asked", || asked() > before);
+        meanwhile(&cancel);
+        f.knob("transfer_hold", json!(false));
+        copying.join().unwrap()
+    })
+}
+
+/// Every file and folder under `folder` that a transfer named.
+fn leftovers(folder: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.to_string_lossy().contains("colab-playground-file") {
+            found.push(path);
+        } else if path.is_dir() {
+            found.extend(leftovers(&path));
+        }
+    }
+    found
+}
+
+#[test]
+fn a_file_is_copied_to_a_runtime_and_back() {
+    let (f, target, vm, here) = with_files();
+    let nothing: &[u8] = b"";
+    for (name, bytes) in [("in 1.csv", &b"a,b\r\n\xff\0"[..]), ("empty", nothing)] {
+        let file = here.join(name);
+        std::fs::write(&file, bytes).unwrap();
+        let (sent, progress) = copy(&f, &target, &file_to(&file, "/content"));
+        let sent = sent.unwrap();
+        let remote = format!("/content/{name}");
+        assert_eq!(sent.remote, remote, "in the folder, under its own name");
+        assert_eq!(sent.bytes, bytes.len() as u64);
+        assert_eq!(std::fs::read(vm.join("content").join(name)).unwrap(), bytes);
+        let last = progress.last().unwrap();
+        assert_eq!((last.bytes, last.transferred), (sent.bytes, sent.bytes));
+
+        let back = here.join(format!("{name}.back"));
+        let (fetched, progress) = copy(&f, &target, &file_from(&remote, &back));
+        assert_eq!(fetched.unwrap(), sent, "the same file by its SHA-256 too");
+        assert_eq!(std::fs::read(&back).unwrap(), bytes);
+        assert_eq!(progress.last().unwrap().transferred, sent.bytes);
+    }
+    assert_eq!(leftovers(&f.root), Vec::<PathBuf>::new());
+    // The CLI only ever sees a file of the app's own, never the user's path.
+    let here = here.to_string_lossy().into_owned();
+    for call in f.argv_calls() {
+        assert!(!call.iter().any(|arg| arg.contains(&here)), "{call:?}");
+    }
+}
+
+#[test]
+fn a_file_larger_than_one_round_arrives_whole() {
+    let (f, target, vm, here) = with_files();
+    // One byte more than the parts that wait on the runtime at once.
+    let content = |len: usize| {
+        let mut bytes = vec![0; len];
+        for (part, start) in (0..len).step_by(8 * MIB).enumerate() {
+            bytes[start] = part as u8 + 1;
+        }
+        bytes
+    };
+    let sent = content(64 * MIB + 1);
+    let file = here.join("model.bin");
+    std::fs::write(&file, &sent).unwrap();
+    let (outcome, progress) = copy(&f, &target, &file_to(&file, "/content/model.bin"));
+    assert_eq!(outcome.unwrap().bytes, sent.len() as u64);
+    assert!(std::fs::read(vm.join("content/model.bin")).unwrap() == sent);
+    assert!(
+        progress
+            .windows(2)
+            .all(|pair| pair[0].transferred <= pair[1].transferred)
+    );
+
+    let there = content(128 * MIB + 1);
+    std::fs::write(vm.join("content/model.bin"), &there).unwrap();
+    let (outcome, _) = copy(
+        &f,
+        &target,
+        &replacing(file_from("/content/model.bin", &file)),
+    );
+    assert_eq!(outcome.unwrap().bytes, there.len() as u64);
+    assert!(std::fs::read(&file).unwrap() == there);
+    assert_eq!(leftovers(&f.root), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn what_is_at_the_destination_decides_what_a_copy_may_do() {
+    let (f, target, vm, here) = with_files();
+    let file = here.join("in.csv");
+    std::fs::write(&file, "new").unwrap();
+    std::fs::write(vm.join("content/old.csv"), "old").unwrap();
+    std::fs::create_dir(vm.join("content/data")).unwrap();
+    let refused = |file: &FileTransfer| {
+        let error = copy(&f, &target, file).0.unwrap_err();
+        (
+            error.kind,
+            error.param("path").unwrap_or_default().to_owned(),
+        )
+    };
+    let local = |name: &str| here.join(name).to_string_lossy().into_owned();
+    let there = |path: &str| path.to_owned();
+
+    for (file, kind, path) in [
+        (
+            file_to(&file, "/content/old.csv"),
+            ErrorKind::FileExists,
+            there("/content/old.csv"),
+        ),
+        (
+            file_to(&file, "/content/none/in.csv"),
+            ErrorKind::FileNotFound,
+            there("/content/none"),
+        ),
+        (
+            file_to(&file, "/content/none/"),
+            ErrorKind::FileNotFound,
+            there("/content/none"),
+        ),
+        (
+            file_to(&here.join("none"), "/content"),
+            ErrorKind::FileNotFound,
+            local("none"),
+        ),
+        (
+            file_from("/content/none.csv", &here.join("a.csv")),
+            ErrorKind::FileNotFound,
+            there("/content/none.csv"),
+        ),
+        (
+            file_from("/content/data", &here.join("a.csv")),
+            ErrorKind::NotAFile,
+            there("/content/data"),
+        ),
+        (
+            file_from("/content/old.csv", &file),
+            ErrorKind::FileExists,
+            local("in.csv"),
+        ),
+    ] {
+        assert_eq!(refused(&file), (kind, path), "{file:?}");
+    }
+    assert_eq!(
+        std::fs::read(vm.join("content/old.csv")).unwrap(),
+        b"old",
+        "what was there stays"
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), b"new");
+    assert!(!here.join("a.csv").exists());
+
+    // Replaced when told to, for the same people as before.
+    let mode = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let old = vm.join("content/old.csv");
+    mode(&old, 0o600);
+    copy(&f, &target, &replacing(file_to(&file, "/content/old.csv")))
+        .0
+        .unwrap();
+    assert_eq!(std::fs::read(&old).unwrap(), b"new");
+    assert_eq!(mode_of(&old), 0o600);
+    std::fs::write(&old, "newer").unwrap();
+    mode(&file, 0o640);
+    copy(
+        &f,
+        &target,
+        &replacing(file_from("/content/old.csv", &file)),
+    )
+    .0
+    .unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"newer");
+    assert_eq!(mode_of(&file), 0o640);
+    assert_eq!(leftovers(&f.root), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_part_that_does_not_arrive_is_sent_again() {
+    let (f, target, vm, here) = with_files();
+    let file = here.join("in.csv");
+    std::fs::write(&file, "new").unwrap();
+    std::fs::write(vm.join("content/out.csv"), "out").unwrap();
+    for how in ["http", "connection"] {
+        f.knob("transfer_error", json!(how));
+        f.knob("transfer_errors", json!(2));
+        let up = replacing(file_to(&file, "/content/in.csv"));
+        copy(&f, &target, &up).0.unwrap();
+        assert_eq!(std::fs::read(vm.join("content/in.csv")).unwrap(), b"new");
+        f.knob("transfer_errors", json!(2));
+        let down = replacing(file_from("/content/out.csv", &here.join("out.csv")));
+        copy(&f, &target, &down).0.unwrap();
+        assert_eq!(std::fs::read(here.join("out.csv")).unwrap(), b"out");
+    }
+
+    // One that arrives as something else never takes the destination's place.
+    f.knob("transfer_error", json!("damaged"));
+    f.knob("transfer_errors", json!(100));
+    for file in [
+        replacing(file_to(&file, "/content/out.csv")),
+        replacing(file_from("/content/in.csv", &here.join("out.csv"))),
+    ] {
+        let error = copy(&f, &target, &file).0.unwrap_err();
+        assert!(error.is(ErrorKind::TransferFailed), "{error:?}");
+    }
+    assert_eq!(std::fs::read(vm.join("content/out.csv")).unwrap(), b"out");
+    assert_eq!(std::fs::read(here.join("out.csv")).unwrap(), b"out");
+    assert_eq!(leftovers(&f.root), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_failed_copy_never_tells_the_runtimes_proxy_token() {
+    let (f, target, vm, here) = with_files();
+    let file = here.join("in.csv");
+    std::fs::write(&file, "new").unwrap();
+    std::fs::write(vm.join("content/out.csv"), "out").unwrap();
+    // The token of the session's record, which the CLI puts into its errors.
+    let secrets = ["proxy-token", "authuser"];
+    for how in ["http", "connection"] {
+        f.knob("transfer_error", json!(how));
+        for file in [
+            file_to(&file, "/content/new.csv"),
+            file_from("/content/out.csv", &here.join("out.csv")),
+        ] {
+            f.knob("transfer_errors", json!(100));
+            let (outcome, progress) = copy(&f, &target, &file);
+            assert!(
+                f.server()["knobs"]["transfer_errors"].as_u64() < Some(100),
+                "the CLI was asked"
+            );
+            let error = outcome.unwrap_err();
+            assert!(
+                matches!(
+                    error.kind,
+                    ErrorKind::TransferFailed | ErrorKind::ConnectionLost
+                ),
+                "{error:?}"
+            );
+            assert!(error.detail.contains("failed"), "it says why: {error:?}");
+            let shown = format!("{error} {error:?} {progress:?}");
+            for secret in secrets {
+                assert!(!shown.contains(secret), "{shown}");
+            }
+        }
+    }
+    assert!(!vm.join("content/new.csv").exists());
+    assert!(!here.join("out.csv").exists());
+    assert_eq!(leftovers(&f.root), Vec::<PathBuf>::new());
+
+    // Nor is it in anything the app keeps on this computer.
+    fn holds(folder: &Path, secret: &str) -> bool {
+        std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .any(|entry| {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    holds(&path, secret)
+                } else {
+                    String::from_utf8_lossy(&std::fs::read(&path).unwrap_or_default())
+                        .contains(secret)
+                }
+            })
+    }
+    assert!(!holds(&f.cfg.local_dir, "proxy-token"));
+}
+
+#[test]
+fn a_cancelled_copy_leaves_nothing_on_either_side() {
+    let (f, target, vm, here) = with_files();
+    let file = here.join("in.csv");
+    std::fs::write(&file, "new").unwrap();
+    std::fs::write(vm.join("content/out.csv"), "out").unwrap();
+    for file in [
+        file_to(&file, "/content/in.csv"),
+        file_from("/content/out.csv", &here.join("out.csv")),
+    ] {
+        let outcome = copy_while(&f, &target, &file, |cancel| {
+            cancel.cancel();
+        });
+        assert!(outcome.unwrap_err().is(ErrorKind::Cancelled));
+    }
+    assert!(!vm.join("content/in.csv").exists());
+    assert!(!here.join("out.csv").exists());
+    assert_eq!(leftovers(&f.root), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_file_that_appears_during_a_copy_is_not_replaced() {
+    let (f, target, vm, here) = with_files();
+    let file = here.join("in.csv");
+    std::fs::write(&file, "new").unwrap();
+    std::fs::write(vm.join("content/out.csv"), "out").unwrap();
+    for (file, appears) in [
+        (file_to(&file, "/content/in.csv"), vm.join("content/in.csv")),
+        (
+            file_from("/content/out.csv", &here.join("out.csv")),
+            here.join("out.csv"),
+        ),
+    ] {
+        let outcome = copy_while(&f, &target, &file, |_| {
+            std::fs::write(&appears, "someone else's").unwrap();
+        });
+        let error = outcome.unwrap_err();
+        assert!(error.is(ErrorKind::FileExists), "{error:?}");
+        assert_eq!(std::fs::read(&appears).unwrap(), b"someone else's");
+    }
+    assert_eq!(leftovers(&f.root), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn an_upload_is_not_called_failed_when_only_its_last_answer_got_lost() {
+    let (f, target, vm, here) = with_files();
+    let file = here.join("in.csv");
+    std::fs::write(&file, "new").unwrap();
+    std::fs::write(vm.join("content/old.csv"), "old").unwrap();
+    for up in [
+        file_to(&file, "/content/new.csv"),
+        replacing(file_to(&file, "/content/old.csv")),
+    ] {
+        f.knob("place_answers_lost", json!(2));
+        assert_eq!(copy(&f, &target, &up).0.unwrap().remote, up.remote);
+        let there = vm.join(up.remote.trim_start_matches('/'));
+        assert_eq!(std::fs::read(there).unwrap(), b"new");
+    }
+
+    // A file that only has the size of the upload is not taken for it.
+    f.knob("place_answers_lost", json!(1));
+    f.knob("place_written_over", json!(true));
+    let up = file_to(&file, "/content/theirs.csv");
+    let error = copy(&f, &target, &up).0.unwrap_err();
+    assert!(error.is(ErrorKind::TransferFailed), "{error:?}");
+    assert_eq!(
+        std::fs::read(vm.join("content/theirs.csv")).unwrap(),
+        b"???"
+    );
+    f.knob("place_written_over", json!(false));
+
+    // Whatever ends the attempts, the first of them may have done it.
+    for (name, runtime_ends, kind) in [
+        ("lost.csv", false, ErrorKind::ConnectionLost),
+        ("ended.csv", true, ErrorKind::SessionGone),
+    ] {
+        f.knob("place_answers_lost", json!(100));
+        f.knob("place_ends_runtime", json!(runtime_ends));
+        let up = file_to(&file, &format!("/content/{name}"));
+        let error = copy(&f, &target, &up).0.unwrap_err();
+        assert!(error.is(kind), "{error:?}");
+        assert!(error.detail.contains("may be in its place"), "{error:?}");
+        assert!(vm.join("content").join(name).exists());
+    }
+    assert_eq!(leftovers(&f.root), Vec::<PathBuf>::new());
+}
+
+/// A mounted Google Drive is one.
+#[test]
+fn a_file_goes_to_another_disk_of_the_runtime() {
+    // Linux has a disk in memory here; elsewhere this is one more copy on the same disk.
+    let memory = Path::new("/dev/shm");
+    let drive = if memory.is_dir() {
+        tempfile::tempdir_in(memory)
+    } else {
+        tempfile::tempdir()
+    }
+    .unwrap();
+    let (f, target, vm, here) = with_files();
+    std::os::unix::fs::symlink(drive.path(), vm.join("content/drive")).unwrap();
+    let file = here.join("in.csv");
+    std::fs::write(&file, "new").unwrap();
+    let to_drive = file_to(&file, "/content/drive");
+    copy(&f, &target, &to_drive).0.unwrap();
+    let there = drive.path().join("in.csv");
+    assert_eq!(std::fs::read(&there).unwrap(), b"new");
+
+    let error = copy(&f, &target, &to_drive).0.unwrap_err();
+    assert!(error.is(ErrorKind::FileExists), "{error:?}");
+    std::fs::write(&file, "newer").unwrap();
+    std::fs::set_permissions(&there, std::fs::Permissions::from_mode(0o600)).unwrap();
+    copy(&f, &target, &replacing(to_drive)).0.unwrap();
+    assert_eq!(std::fs::read(&there).unwrap(), b"newer");
+    let mode = std::fs::metadata(&there).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert_eq!(leftovers(drive.path()), Vec::<PathBuf>::new());
+    assert_eq!(leftovers(&f.root), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_path_through_a_link_and_back_up_means_what_the_runtime_says() {
+    let (f, target, vm, here) = with_files();
+    std::fs::create_dir_all(vm.join("data/inner")).unwrap();
+    std::os::unix::fs::symlink(vm.join("data/inner"), vm.join("content/link")).unwrap();
+    let file = here.join("in.csv");
+    std::fs::write(&file, "new").unwrap();
+    copy(&f, &target, &file_to(&file, "/content/link/../in.csv"))
+        .0
+        .unwrap();
+    assert_eq!(std::fs::read(vm.join("data/in.csv")).unwrap(), b"new");
+    assert!(!vm.join("content/in.csv").exists());
+
+    std::fs::write(vm.join("content/in.csv"), "another").unwrap();
+    let back = here.join("back.csv");
+    copy(&f, &target, &file_from("/content/link/../in.csv", &back))
+        .0
+        .unwrap();
+    assert_eq!(std::fs::read(&back).unwrap(), b"new");
+}
+
+#[test]
+fn files_are_copied_only_on_the_active_account() {
+    let (f, target, vm, here) = with_files();
+    std::fs::write(vm.join("content/out.csv"), "out").unwrap();
+    let bob = f.add_bob();
+    f.b.switch_account(&bob.id, &nc()).unwrap();
+    let file = file_from("/content/out.csv", &here.join("out.csv"));
+    let error = copy(&f, &target, &file).0.unwrap_err();
+    assert!(error.is(ErrorKind::AccountNotActive), "{error:?}");
+    assert_eq!(leftovers(&here), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn an_account_change_does_not_wait_for_a_copy() {
+    let (f, target, vm, here) = with_files();
+    let (alice, bob) = (target.account.clone(), f.add_bob().id);
+    let switch = |to: &AccountId| f.b.switch_account(to, &nc()).unwrap();
+    let file = here.join("in.csv");
+    std::fs::write(&file, "in").unwrap();
+    std::fs::write(vm.join("content/out.csv"), "out").unwrap();
+    let up = file_to(&file, "/content/in.csv");
+    let down = file_from("/content/out.csv", &here.join("out.csv"));
+
+    // The CLI is still at the first part when the switch is through.
+    for file in [&up, &down] {
+        switch(&alice);
+        let outcome = copy_while(&f, &target, file, |_| {
+            switch(&bob);
+        });
+        let error = outcome.unwrap_err();
+        assert!(error.is(ErrorKind::AccountNotActive), "{error:?}");
+        assert!(!error.detail.contains("in its place"), "{error:?}");
+    }
+    assert!(!vm.join("content/in.csv").exists());
+    assert!(!here.join("out.csv").exists());
+    assert_eq!(leftovers(&here), Vec::<PathBuf>::new());
+
+    // Stopped in its last step, an upload may be there all the same.
+    switch(&alice);
+    f.knob("place_hold", json!(true));
+    let last = file_to(&file, "/content/last.csv");
+    let error = std::thread::scope(|scope| {
+        let copying = scope.spawn(|| copy(&f, &target, &last).0);
+        wait_until(60, "the file never came to its place", || {
+            vm.join("content/last.csv").exists()
+        });
+        switch(&bob);
+        copying.join().unwrap().unwrap_err()
+    });
+    f.knob("place_hold", json!(false));
+    assert!(error.is(ErrorKind::AccountNotActive), "{error:?}");
+    assert!(error.detail.contains("may be in its place"), "{error:?}");
+
+    // A change that leaves the account active only interrupts the copy.
+    switch(&alice);
+    let outcome = copy_while(&f, &target, &up, |_| {
+        f.b.remove_account(&bob, &nc()).unwrap();
+    });
+    outcome.unwrap();
+    assert_eq!(std::fs::read(vm.join("content/in.csv")).unwrap(), b"in");
 }

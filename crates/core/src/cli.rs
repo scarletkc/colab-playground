@@ -18,6 +18,7 @@ use crate::host::{
 };
 use crate::paths::HostPath;
 use crate::sessions::{Accelerator, ServerSession, validate_session_name};
+use crate::transfer::{cleaned, cli_failure};
 use crate::usage::Usage;
 
 /// Prefix of the single JSON result line printed by remote snippets.
@@ -56,6 +57,18 @@ pub enum CliCommand {
     Stop {
         /// Session name.
         name: String,
+    },
+    /// `colab upload -s NAME LOCAL REMOTE`.
+    Upload {
+        name: String,
+        local: HostPath,
+        remote: String,
+    },
+    /// `colab download -s NAME REMOTE LOCAL`.
+    Download {
+        name: String,
+        remote: String,
+        local: HostPath,
     },
     /// `colab version`.
     Version,
@@ -100,6 +113,24 @@ pub fn build_argv(state_file: Option<&HostPath>, cmd: &CliCommand) -> Result<Vec
         CliCommand::Stop { name } => {
             validate_session_name(name)?;
             argv.extend(["stop".into(), "-s".into(), name.clone()]);
+        }
+        CliCommand::Upload {
+            name,
+            local,
+            remote,
+        } => {
+            validate_session_name(name)?;
+            argv.extend(["upload".into(), "-s".into(), name.clone()]);
+            argv.extend([local.as_str().to_owned(), remote.clone()]);
+        }
+        CliCommand::Download {
+            name,
+            remote,
+            local,
+        } => {
+            validate_session_name(name)?;
+            argv.extend(["download".into(), "-s".into(), name.clone()]);
+            argv.extend([remote.clone(), local.as_str().to_owned()]);
         }
     }
     Ok(argv)
@@ -623,6 +654,19 @@ impl Cli {
         })
     }
 
+    /// `colab upload` or `colab download`. What the CLI prints when one fails can hold the
+    /// runtime's proxy token, so no error of this call carries it as it is.
+    pub fn copy(&self, state: &HostPath, cmd: &CliCommand, cancel: &CancelToken) -> Result<()> {
+        match self.run_simple(Some(state), cmd, 600, cancel) {
+            Ok(out) if out.success() => Ok(()),
+            Ok(out) => Err(cli_failure(&out)),
+            Err(error) => {
+                let detail = cleaned(&error.detail);
+                Err(error.detail(detail))
+            }
+        }
+    }
+
     pub fn stop(&self, state: &HostPath, name: &str, cancel: &CancelToken) -> Result<StopOutcome> {
         let out = self.run_simple(
             Some(state),
@@ -788,6 +832,27 @@ mod tests {
         )
         .unwrap();
         assert_eq!(argv, ["exec", "-s", "s", "--timeout", "60"]);
+        let (local, remote) = (HostPath::new("/d/x 1"), "/tmp/t/part-0".to_owned());
+        let argv = build_argv(
+            None,
+            &CliCommand::Upload {
+                name: "s".into(),
+                local: local.clone(),
+                remote: remote.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(argv, ["upload", "-s", "s", "/d/x 1", "/tmp/t/part-0"]);
+        let argv = build_argv(
+            None,
+            &CliCommand::Download {
+                name: "s".into(),
+                remote,
+                local,
+            },
+        )
+        .unwrap();
+        assert_eq!(argv, ["download", "-s", "s", "/tmp/t/part-0", "/d/x 1"]);
         assert!(build_argv(None, &CliCommand::Stop { name: "a b".into() }).is_err());
     }
 

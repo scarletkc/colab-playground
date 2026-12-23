@@ -44,7 +44,9 @@ use gpui::{App, AppContext, Context, Entity, FontFallbacks, Global, Task};
 pub use accounts::{
     AccountDialog, AccountRow, AddPhase, RemoveBlock, SignInStatus, account_row, sign_in_status,
 };
-pub use control::{CODE_POLL, ENDED_OPERATIONS_KEPT, OUTPUT_KEPT, RUNNING_CODE_LIMIT};
+pub use control::{
+    CODE_POLL, ENDED_OPERATIONS_KEPT, OUTPUT_KEPT, RUNNING_CODE_LIMIT, TRANSFER_LIMIT,
+};
 pub use defaults::{MIN_DURATION, sanitize};
 pub use environment::{
     Checklist, EnvironmentStep, InstallPhase, InstallState, Step, StepState, checklist,
@@ -706,6 +708,9 @@ impl AppState {
 impl Drop for AppState {
     fn drop(&mut self) {
         self.ops.cancel_all();
+        if let Ok(backend) = &self.backend {
+            backend.remove_unfinished_downloads();
+        }
         // Quitting mid sign-in: give the previous credential back before the process ends.
         if let Some(flow) = self.login_flow.take()
             && let Err(error) = flow.cancel()

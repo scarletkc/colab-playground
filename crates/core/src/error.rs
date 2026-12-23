@@ -106,6 +106,15 @@ pub enum ErrorKind {
     /// Code run on a runtime exited with a code other than 0 (param: `exit_code`), or ended
     /// without one ([`crate::backend::Backend::poll_code`]).
     CodeFailed,
+    /// Nothing is at the path of a file to copy, or at the folder to copy it to. Param: `path`,
+    /// on this computer or on the runtime, as for the next two.
+    FileNotFound,
+    /// A file to copy, or to copy over, is a folder or something else that is no file.
+    NotAFile,
+    /// A file is at the destination already, and replacing it was not asked for.
+    FileExists,
+    /// A file could not be copied to or from a runtime; `detail` says why.
+    TransferFailed,
     /// `git clone` failed. Param: `url`.
     GitFailed,
     /// Installing the CLI failed. Param: `exit_code`.
@@ -146,9 +155,11 @@ impl ErrorKind {
             K::AuthRequired | K::LoginVerificationFailed | K::LegacyTokenPresent => {
                 NextStep::SignInAgain
             }
-            K::LoginInvalidCode | K::LoginCancelled | K::AddInProgress | K::DriveNotConnected => {
-                NextStep::TryAgain
-            }
+            K::LoginInvalidCode
+            | K::LoginCancelled
+            | K::AddInProgress
+            | K::DriveNotConnected
+            | K::TransferFailed => NextStep::TryAgain,
             K::NotEntitled
             | K::ProvisionExhausted
             | K::AllocationTimeout
@@ -162,7 +173,11 @@ impl ErrorKind {
             K::SshBusy => NextStep::CloseOtherConnection,
             K::SessionGone | K::AccountNotFound | K::PluginNotFound => NextStep::Refresh,
             K::PortInUse | K::PortReserved => NextStep::ChooseOtherPort,
-            K::InvalidInput | K::ManifestInvalid => NextStep::CheckInput,
+            K::InvalidInput
+            | K::ManifestInvalid
+            | K::FileNotFound
+            | K::NotAFile
+            | K::FileExists => NextStep::CheckInput,
             K::NoActiveAccount | K::ActiveAccountNotAdopted => NextStep::AddAccount,
             K::AccountNotActive => NextStep::SwitchAccount,
             K::KeyringUnavailable => NextStep::UnlockKeyring,

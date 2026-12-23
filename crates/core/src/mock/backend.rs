@@ -19,6 +19,7 @@ use crate::plugins::{
 use crate::provision::{self, ProvisionEvent, ProvisionOutcome, ProvisionSpec};
 use crate::quant::GgufListing;
 use crate::sessions::{HardwareRate, RunRecord, TrackedSession};
+use crate::transfer::{FileTransfer, TransferOutcome, TransferProgress};
 use crate::tunnel::{TunnelEvent, TunnelId, TunnelInfo, TunnelSpec, TunnelState};
 use crate::updater::{Installed, InstalledCopy, SelfUpdate, Unsupported, UpdateProgress};
 use crate::usage::poll_due;
@@ -708,6 +709,20 @@ impl Backend for MockBackend {
             }
             _ => false,
         })
+    }
+
+    fn transfer_file(
+        &self,
+        target: &RuntimeRef,
+        file: &FileTransfer,
+        events: Events<TransferProgress>,
+        cancel: &CancelToken,
+    ) -> Result<TransferOutcome> {
+        self.copy_file(target, file, &events, cancel)
+    }
+
+    fn remove_unfinished_downloads(&self) {
+        self.downloads.remove_unfinished();
     }
 
     fn run_plugin(

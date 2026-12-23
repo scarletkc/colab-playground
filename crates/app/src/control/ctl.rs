@@ -3,6 +3,7 @@
 
 use std::{
     collections::BTreeMap,
+    env,
     ffi::{OsStr, OsString},
     fmt, fs,
     io::{self, BufRead, BufReader, Read, Write},
@@ -22,8 +23,8 @@ use colab_playground_core::{
 use super::{
     CancelArgs, CloseForwardArgs, Code, Command, Endpoint, ExecArgs, ForwardArgs, MAX_CODE_BYTES,
     OperationArgs, OperationState, PROTOCOL_VERSION, RefreshArgs, Request, Response, RunPluginArgs,
-    Secret, StartArgs, SwitchAccountArgs, endpoint_file, kind_name, owner::ANSWER_TIMEOUT,
-    state_dir,
+    Secret, StartArgs, SwitchAccountArgs, TransferArgs, endpoint_file, kind_name,
+    owner::ANSWER_TIMEOUT, state_dir,
 };
 use crate::backend::{BackendError, Build, resolve_flavor};
 use colab_playground_core::backend::CodeLanguage;
@@ -43,7 +44,7 @@ const WAIT_POLL: Duration = Duration::from_secs(1);
 const MAX_SECRETS_BYTES: usize = 64 * 1024;
 
 /// The commands `ctl` offers, in the order its usage lists them.
-const COMMANDS: [&str; 17] = [
+const COMMANDS: [&str; 19] = [
     "status",
     "accounts",
     "sessions",
@@ -61,6 +62,8 @@ const COMMANDS: [&str; 17] = [
     "cancel",
     "exec",
     "run-plugin",
+    "upload",
+    "download",
 ];
 const RUNTIME: &str = "a runtime: its session name, its name in the Colab CLI or its endpoint, as `sessions` lists them";
 const ACCOUNT: &str = "an account: its email or id, as `accounts` lists them";
@@ -68,6 +71,7 @@ const LOCAL_PORT: &str = "the port on this computer that the forward listens on"
 const OPERATION_ID: &str = "the operation's id, as the command that began it answered";
 const CODE: &str = "code to run: --code <code>, or --file <path> (- for standard input)";
 const PLUGIN: &str = "a plugin: its id, as `plugins` lists them";
+const FILE: &str = "a file to copy: --file <path>";
 
 // The values an argument takes, in words. A check says them when it refuses a value, and an MCP
 // tool says them where it describes the argument, so what a tool says it takes is what is checked.
@@ -78,6 +82,8 @@ pub(super) const NAME_RULE: &str =
 pub(super) const PORT_RULE: &str = "a port number from 1 to 65535";
 pub(super) const HEALTH_RULE: &str =
     "a path that starts with '/' and has no spaces, such as /health";
+
+pub(super) const PATH_RULE: &str = "a path";
 
 pub(super) fn hardware_rule() -> String {
     format!("one of {}", hardware_choices(", "))
@@ -131,6 +137,10 @@ pub(super) fn takes(command: &str) -> Takes {
                 "--yes",
             ],
         ),
+        "upload" | "download" => (
+            runtime,
+            &["--file", "--to", "--overwrite", "--account", "--yes"],
+        ),
         // The commands that read take nothing.
         _ => (None, &[]),
     };
@@ -177,6 +187,11 @@ pub enum CtlError {
         source: String,
         reason: String,
     },
+    /// A path on this computer that cannot be used, and why.
+    UnusablePath {
+        path: String,
+        reason: String,
+    },
     /// An argument that is not valid Unicode, as the operating system gave it.
     NotText(String),
     /// A flag that only means something with another one.
@@ -214,10 +229,11 @@ impl fmt::Display for CtlError {
             CtlError::Backend(error) => error.fmt(f),
             CtlError::BothGiven(first, second) => write!(f, "give {first} or {second}, not both"),
             CtlError::UnusableCode { source, reason } => write!(f, "{source}: {reason}"),
+            CtlError::UnusablePath { path, reason } => write!(f, "{path:?}: {reason}"),
             CtlError::NotText(arg) => write!(
                 f,
-                "argument {arg:?} is not valid Unicode; a file at a path that is not can come on \
-                 standard input, with --file -"
+                "argument {arg:?} is not valid Unicode; code for exec at a path that is not can \
+                 come on standard input, with --file -"
             ),
             CtlError::Needs { flag, needs } => write!(f, "{flag} goes with {needs}"),
             CtlError::GivenTwice { flag, id } => write!(f, "{flag} gives {id:?} more than once"),
@@ -278,6 +294,10 @@ pub fn usage() -> String {
   run-plugin <plugin> [--input <id>=<value>]... [--secret <id>]...
              [--runtime <runtime> [--account <account>] |
               [--hardware <{hardware}>] [--name <name>]] [--yes]
+  upload <runtime> --file <path> [--to <path>] [--overwrite]
+         [--account <account>] [--yes]
+  download <runtime> --file <path> [--to <path>] [--overwrite]
+           [--account <account>] [--yes]
 Prints the running Colab Playground's answer as one line of JSON. It must allow control from
 the command line (Settings); the commands that take --yes need it to allow changes too, and
 without --yes they change nothing and answer with what they would do. <runtime> is a session
@@ -286,7 +306,10 @@ starts with -), <account> an email or id as `accounts` lists them.
 A change answers with an operation <id>; a wait that runs out leaves the operation running.
 exec runs Python, or Bash with --bash.
 run-plugin runs <plugin>, an id as `plugins` lists them, on a new runtime or on --runtime. A
-secret input is never an argument: --secret names it, and its value is a line of standard input."
+secret input is never an argument: --secret names it, and its value is a line of standard input.
+upload copies a file of this computer to /content on <runtime>, download one of <runtime> to
+this folder; --to names another folder or the file to write, and --overwrite replaces a file
+that is there. A path on <runtime> starts at /content unless it starts with /."
     )
 }
 
@@ -362,6 +385,18 @@ pub(super) fn check_health(flag: &'static str, value: &str) -> Result<(), CtlErr
     })
 }
 
+/// A path to a file, on this computer or on the runtime.
+pub(super) fn check_path(flag: &'static str, value: &str) -> Result<(), CtlError> {
+    if value.trim().is_empty() || value.contains('\0') {
+        return Err(CtlError::InvalidValue {
+            flag,
+            value: value.to_owned(),
+            expected: PATH_RULE.to_owned(),
+        });
+    }
+    Ok(())
+}
+
 /// Whether a plugin goes on a runtime that is there or on a new one, never half of each. `names`
 /// is what the caller calls the runtime, the new one's hardware and name, and the account.
 pub(crate) fn check_run_target(
@@ -412,7 +447,7 @@ pub(super) fn check_code(source: &str, bytes: Vec<u8>) -> Result<String, CtlErro
 }
 
 /// The value of `flag`: after `=`, or the next argument unless that is a flag too.
-fn value_of<'a>(
+pub(super) fn value_of<'a>(
     flag: &'static str,
     inline: Option<&'a str>,
     rest: &mut impl Iterator<Item = &'a str>,
@@ -443,6 +478,7 @@ pub fn parse_args<S: AsRef<str>>(
     let (mut hardware, mut name, mut account, mut wait) = (None, None, None, None);
     let (mut remote_port, mut local_port, mut health) = (None, None, None);
     let (mut code, mut file, mut bash) = (None, None, false);
+    let (mut to, mut overwrite) = (None, false);
     let (mut runtime, mut inputs, mut secrets) = (None, Vec::new(), Vec::new());
     let mut rest = args.iter().map(AsRef::as_ref);
     while let Some(arg) = rest.next() {
@@ -473,6 +509,11 @@ pub fn parse_args<S: AsRef<str>>(
             ("--health", _) => value("--health", &mut health)?,
             ("--code", _) => value("--code", &mut code)?,
             ("--file", _) => value("--file", &mut file)?,
+            ("--to", _) => value("--to", &mut to)?,
+            ("--overwrite", None) => {
+                overwrite = true;
+                given.push("--overwrite");
+            }
             ("--runtime", _) => value("--runtime", &mut runtime)?,
             ("--input", _) => {
                 let mut input = None;
@@ -565,6 +606,24 @@ pub fn parse_args<S: AsRef<str>>(
         account: account.map(str::to_owned),
         yes,
     };
+    let transfer_args = |runtime| {
+        let file = file.ok_or(CtlError::MissingTarget {
+            command,
+            what: FILE,
+        })?;
+        check_path("--file", file)?;
+        if let Some(to) = to {
+            check_path("--to", to)?;
+        }
+        Ok(TransferArgs {
+            runtime,
+            account: account.map(str::to_owned),
+            file: file.to_owned(),
+            to: to.map(str::to_owned),
+            overwrite,
+            yes,
+        })
+    };
     let command = match (command, target) {
         ("start", _) => Command::Start(StartArgs {
             accelerator,
@@ -621,6 +680,8 @@ pub fn parse_args<S: AsRef<str>>(
             }
             Command::RunPlugin(args)
         }
+        ("upload", Some(runtime)) => Command::Upload(transfer_args(runtime)?),
+        ("download", Some(runtime)) => Command::Download(transfer_args(runtime)?),
         (read, _) => Command::READ
             .into_iter()
             .find(|known| known.name() == read)
@@ -728,6 +789,20 @@ fn read_code(reader: impl Read) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// `path` from the folder `ctl` runs in; that folder when it is empty.
+fn from_here(path: &str) -> Result<String, CtlError> {
+    let unusable = |reason: String| CtlError::UnusablePath {
+        path: path.to_owned(),
+        reason,
+    };
+    env::current_dir()
+        .and_then(|here| std::path::absolute(here.join(path)))
+        .map_err(|error| unusable(error.to_string()))?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| unusable("the folder it is in has a name that is not valid Unicode".into()))
+}
+
 /// What `ctl` prints, and its exit code.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outcome {
@@ -750,7 +825,15 @@ pub fn run<S: AsRef<OsStr>>(
     backend_env: Option<&str>,
     config_override: Option<OsString>,
 ) -> Outcome {
-    let parsed = match text(args).and_then(|args| parse_args(&args, backend_env, Build::CURRENT)) {
+    let parsed = text(args)
+        .and_then(|args| parse_args(&args, backend_env, Build::CURRENT))
+        .and_then(|mut parsed| {
+            if let Some(parsed) = &mut parsed {
+                parsed.command.place_local(from_here)?;
+            }
+            Ok(parsed)
+        });
+    let parsed = match parsed {
         Ok(Some(parsed)) => parsed,
         Ok(None) => {
             return Outcome {
@@ -942,13 +1025,15 @@ mod tests {
 
     use colab_playground_core::{backend::BackendKind as Flavor, sessions::Accelerator};
 
-    use super::{COMMANDS, CtlArgs, CtlError, parse_args, request, run, takes, usage, wait_for};
+    use super::{
+        COMMANDS, CtlArgs, CtlError, from_here, parse_args, request, run, takes, usage, wait_for,
+    };
     use crate::{
         backend::{BackendError, Build},
         control::{
             CancelArgs, CloseForwardArgs, Code, Command, ExtendArgs, ForwardArgs, OperationArgs,
             RefreshArgs, Response, RunPluginArgs, SetAutoStopArgs, StartArgs, StopArgs,
-            SwitchAccountArgs, listen,
+            SwitchAccountArgs, TransferArgs, listen,
         },
     };
 
@@ -1552,6 +1637,70 @@ mod tests {
         assert!(
             !dir.path().join("control-mock.lock").exists(),
             "ctl takes no lock"
+        );
+    }
+
+    #[test]
+    fn copying_a_file_takes_both_paths_and_finds_its_own_from_the_current_folder() {
+        assert_eq!(
+            command(&["upload", "t4-91c2", "--file", "data/in.csv"]),
+            Command::Upload(TransferArgs {
+                runtime: "t4-91c2".into(),
+                account: None,
+                file: "data/in.csv".into(),
+                to: None,
+                overwrite: false,
+                yes: false,
+            })
+        );
+        let mut download = command(&[
+            "download",
+            "t4-91c2",
+            "--file=/content/out.csv",
+            "--to",
+            "out/",
+            "--overwrite",
+            "--account=ada@example.com",
+            "--yes",
+        ]);
+        assert_eq!(
+            download,
+            Command::Download(TransferArgs {
+                runtime: "t4-91c2".into(),
+                account: Some("ada@example.com".into()),
+                file: "/content/out.csv".into(),
+                to: Some("out/".into()),
+                overwrite: true,
+                yes: true,
+            })
+        );
+        assert!(matches!(
+            parsed(&["upload", "t4-91c2", "--yes"]),
+            Err(CtlError::MissingTarget {
+                command: "upload",
+                ..
+            })
+        ));
+        assert!(matches!(
+            parsed(&["upload", "t4-91c2", "--file="]),
+            Err(CtlError::InvalidValue { flag: "--file", .. })
+        ));
+
+        let here = std::env::current_dir().expect("a current folder");
+        let placed = |path: &str| std::path::PathBuf::from(from_here(path).expect("a path"));
+        assert_eq!(placed("in.csv"), here.join("in.csv"));
+        assert_eq!(placed(""), here);
+        let elsewhere = here.join("x").to_string_lossy().into_owned();
+        assert_eq!(placed(&elsewhere), here.join("x"));
+        download.place_local(from_here).expect("a path");
+        let Command::Download(args) = download else {
+            panic!("still a download");
+        };
+        assert_eq!(args.file, "/content/out.csv", "the runtime's path stays");
+        let to = args.to.expect("a path here");
+        assert!(
+            std::path::Path::new(&to).is_absolute() && to.ends_with(std::path::is_separator),
+            "{to} still says that it names a folder"
         );
     }
 

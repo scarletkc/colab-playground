@@ -16,6 +16,7 @@
 //! [`ManualClock`]: crate::clock::ManualClock
 
 mod backend;
+mod files;
 mod login;
 mod provisioning;
 mod runs;
@@ -39,11 +40,13 @@ use crate::plugins::{Manifest, PluginFailure, PluginStore, resolve_endpoints};
 use crate::provision;
 use crate::quant::{GgufFile, GgufListing, group};
 use crate::sessions::{Accelerator, Ledger, RunRecord, StopReason, TrackedSession, WatchdogInfo};
+use crate::transfer::Downloads;
 use crate::tunnel::{TunnelEvent, TunnelId, TunnelInfo, TunnelState};
 use crate::usage::{AccountUsage, Usage};
 
 use provisioning::MockOps;
 
+pub use files::MOCK_SAMPLE_FILE;
 pub use scenario::{
     ALLOCATION_HANG, MockAccount, MockConfig, MockFailures, MockLoginFailure, MockRuntime,
     MockScenario, UNAVAILABLE_ANSWER,
@@ -184,6 +187,8 @@ struct World {
     update_relaunches: u32,
     /// Code started on runtimes, by run id.
     code_runs: BTreeMap<String, MCodeRun>,
+    /// Files copied to runtimes, by endpoint and path.
+    files: BTreeMap<(String, String), Vec<u8>>,
 }
 
 /// How long code run on a mock runtime runs before it ends on its own.
@@ -492,6 +497,7 @@ pub struct MockBackend {
     allocations: Arc<AllocationGate>,
     /// Runs connecting Google Drive that wait for the user's consent.
     drive_consents: Arc<drive::Consents>,
+    downloads: Arc<Downloads>,
 }
 
 impl std::fmt::Debug for MockBackend {
@@ -544,6 +550,7 @@ impl MockBackend {
             update_installs: 0,
             update_relaunches: 0,
             code_runs: BTreeMap::new(),
+            files: BTreeMap::new(),
         };
         let off = MockFailures {
             cli_missing: cfg.failures.cli_missing,
@@ -616,6 +623,7 @@ impl MockBackend {
             world: Arc::new(Mutex::new(world)),
             allocations: Arc::default(),
             drive_consents: Arc::default(),
+            downloads: Arc::default(),
         }
     }
 

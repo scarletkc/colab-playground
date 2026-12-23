@@ -26,6 +26,7 @@ use crate::plugins::{
 use crate::provision::{ProvisionEvent, ProvisionOutcome, ProvisionSpec};
 use crate::quant::GgufListing;
 use crate::sessions::{Accelerator, HardwareRate, StopReason, TrackedSession, WatchdogInfo};
+use crate::transfer::{FileTransfer, TransferOutcome, TransferProgress};
 use crate::tunnel::{TunnelEvent, TunnelId, TunnelInfo, TunnelSpec};
 use crate::updater::{Installed, InstalledCopy, SelfUpdate, Unsupported, UpdateProgress};
 use crate::usage::{BalancePoint, UsageSnapshot};
@@ -581,6 +582,22 @@ pub trait Backend: Send + Sync {
     /// Ends `run` and what it started in its process group: `SIGTERM`, then `SIGKILL` for what is
     /// left after [`crate::vm::CODE_STOP_GRACE_SECS`]. `Ok(false)`: it was not running.
     fn stop_code(&self, run: &CodeRun, cancel: &CancelToken) -> Result<bool>;
+
+    // ---- files on a runtime
+    /// Copies one file to or from a named runtime of the active account, and returns once it is
+    /// at its destination, whole. A destination that is refused, a failure and a cancel leave
+    /// what was there. The last step, which puts the file in its place, is not cancelled
+    /// ([`CancelToken::commit`]). A parent folder that is missing is not made.
+    fn transfer_file(
+        &self,
+        target: &RuntimeRef,
+        file: &FileTransfer,
+        events: Events<TransferProgress>,
+        cancel: &CancelToken,
+    ) -> Result<TransferOutcome>;
+    /// Removes the files that downloads are still writing to. For quitting, which waits for none
+    /// of them.
+    fn remove_unfinished_downloads(&self);
 
     // ---- app secrets (stored in the keyring vault; never returned to the UI)
     /// Stores a secret such as `hf_token`.

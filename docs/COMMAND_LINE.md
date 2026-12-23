@@ -1,19 +1,21 @@
 # Control from the command line
 
 `colab-playground ctl` lets a script or an AI agent read what the running app shows, and start,
-stop and extend runtimes, forward their ports, run code and plugins on them, refresh what the app
-shows and switch accounts through it, so the window shows what they do as it happens. It asks the
-running app and does nothing on its own: it never starts the app, signs in or runs `colab`.
+stop and extend runtimes, forward their ports, run code and plugins on them, copy files to and
+from them, refresh what the app shows and switch accounts through it, so the window shows what
+they do as it happens. It asks the running app and does nothing on its own: it never starts the
+app, signs in or runs `colab`.
 
 1. Turn it on in Settings → Command line → "Allow control from the command line". It is off until
    you do, and while it is off every command answers `control_off`. On its own it lets programs
    read, not change anything.
 2. To let them change things too, also turn on "Also allow changes" below it: starting, stopping
    and extending runtimes, setting an auto-stop on one that has none, opening and closing port
-   forwards, running code and plugins on runtimes, refreshing the usage (with the cost-guard round
-   that comes with it) and switching between saved accounts. A runtime started or extended this
-   way uses compute units like any other, and code or a plugin run this way can change anything on
-   its runtime. Until you do, every command that takes `--yes` answers `changes_off`; turning the
+   forwards, running code and plugins on runtimes, copying files to and from runtimes, refreshing
+   the usage (with the cost-guard round that comes with it) and switching between saved accounts.
+   A runtime started or extended this way uses compute units like any other, code or a plugin run
+   this way can change anything on its runtime, and `ctl` can copy any file on this computer that
+   you can read. Until you do, every command that takes `--yes` answers `changes_off`; turning the
    first switch off turns this one off as well.
 3. Call the program you start the app with, followed by `ctl`: "Program to run", below the two
    switches, shows its path and copies it. The app does not add it to `PATH`, so in these
@@ -35,10 +37,12 @@ running app and does nothing on its own: it never starts the app, signs in or ru
    colab-playground ctl set-auto-stop a100-7f3a     # what auto-stop it would set; --yes sets it
    colab-playground ctl exec a100-7f3a --file train.py  # what running it would do; --yes runs it
    colab-playground ctl run-plugin llama-cpp --input repo=unsloth/Qwen3-0.6B-GGUF  # what the run would do; --yes runs it
+   colab-playground ctl upload a100-7f3a --file data.csv     # what the copy would do; --yes copies it to /content
+   colab-playground ctl download a100-7f3a --file model.pt   # what the copy would do; --yes copies it to this folder
    colab-playground ctl refresh                     # what a refresh would fetch; --yes refreshes
    colab-playground ctl switch-account lin@example.com  # what a switch would affect; --yes switches
    colab-playground ctl operation <id> --wait 600   # follow a change until it ends
-   colab-playground ctl cancel <id> --yes           # cancel a start, or stop code or a plugin
+   colab-playground ctl cancel <id> --yes           # cancel a start or a copy, or stop code or a plugin
    ```
 
 - **Which app it asks:** the one on the backend the app itself would pick: `--mock` or `--real`,
@@ -69,18 +73,18 @@ running app and does nothing on its own: it never starts the app, signs in or ru
 | `timeout` | The app did not answer in time. It leaves undone a request nobody waits for any more, so a change asked this way almost never still happens; after a `start --yes` that ended like this, look at `sessions` before asking again. |
 | `not_ready` | What the command needs is still loading (the accounts, the runtime list, the plugins), or could not be loaded; the message says which. |
 | `no_active_account` | No account is active: none is signed in, the CLI is not set up, or it is signed in to an account the app has not saved. `switch-account` makes a saved account the active one. |
-| `account_changing` | An account is being added, switched or removed in the window; for `start`, `extend`, `set-auto-stop`, `forward`, `exec`, `run-plugin` and `switch-account`, also while the switch or sign-in dialog is open there, and for `switch-account` the removal dialog too. |
+| `account_changing` | An account is being added, switched or removed in the window; for `start`, `extend`, `set-auto-stop`, `forward`, `exec`, `run-plugin`, `upload`, `download` and `switch-account`, also while the switch or sign-in dialog is open there, and for `switch-account` the removal dialog too. |
 | `form_open` | The New session dialog is open in the window with what was entered there (the form, or a start that failed or was cancelled); it is left alone until it is started or closed there. For `switch-account`, also while the forward dialog or the confirmation to cancel an auto-stop is open: each acts on the active account. |
 | `session_limit_reached` | The active account has as many runtimes as this app starts per account (Settings → Defaults); the message names them. |
-| `no_such_runtime`, `ambiguous_runtime` | `stop`, `extend`, `set-auto-stop`, `forward`, `exec` or `run-plugin` named no listed runtime, or more than one. |
+| `no_such_runtime`, `ambiguous_runtime` | `stop`, `extend`, `set-auto-stop`, `forward`, `exec`, `run-plugin`, `upload` or `download` named no listed runtime, or more than one. |
 | `already_stopping` | That runtime is being stopped already. |
-| `account_not_active` | `extend`, `set-auto-stop`, `forward`, `exec` and `run-plugin` act only on runtimes of the active account, as the window does; `switch-account` changes it. |
+| `account_not_active` | `extend`, `set-auto-stop`, `forward`, `exec`, `run-plugin`, `upload` and `download` act only on runtimes of the active account, as the window does; `switch-account` changes it. |
 | `no_auto_stop` | `extend` named a runtime without an auto-stop: one opened in the browser or another tool, or one whose auto-stop is off because it was started without one or cancelled (`set-auto-stop` gives one to a runtime this app started). |
 | `has_auto_stop` | `set-auto-stop` named a runtime that has an auto-stop; `extend` moves it. Right after an auto-stop was set it can come as a failed operation instead. |
 | `not_managed` | `set-auto-stop` named a runtime this app did not start (opened in the browser or another tool), which has no watchdog of the app's to put an auto-stop on. `run-plugin` named one: the app runs plugins only on runtimes it started, as in the window. |
 | `auto_stop_changing` | That runtime's auto-stop is being extended, set or cancelled already. |
 | `extension_not_due` | `extend` named a runtime with more time left before its auto-stop than one extension adds; ask again once that much or less is left. Right after an extension it can come as a failed operation instead. |
-| `unnamed_runtime` | `forward` or `exec` named a runtime without a session name to reach it by, such as one opened in the browser. For `exec`, also one whose session name the app does not pass to the Colab CLI because the app would not have given it, such as one with a space that the CLI took before its account was added. |
+| `unnamed_runtime` | `forward`, `exec`, `upload` or `download` named a runtime without a session name to reach it by, such as one opened in the browser. For all but `forward`, also one whose session name the app does not pass to the Colab CLI because the app would not have given it, such as one with a space that the CLI took before its account was added. |
 | `port_in_use` | Another forward of the app listens on that port of this computer. For `run-plugin`, on one the plugin would be reached at, and no forward to the plugin's own port is open: close that forward, or give the input that sets the port another one. |
 | `already_forwarding` | That port of that runtime is being forwarded already. |
 | `no_such_forward`, `ambiguous_forward` | `close-forward` named a port that no forward listens on, or one that more than one forward is listed on (close those in the window). |
@@ -95,7 +99,11 @@ running app and does nothing on its own: it never starts the app, signs in or ru
 | `plugin_running` | A plugin runs already, from the window or the command line, and the app runs one at a time. Ask again once it is ready or has ended, or cancel it. |
 | `unknown_operation` | This run of the app has no operation with that id. |
 | `code_limit_reached` | Code runs in 4 operations already, as many as the app follows at once; wait for one to end, or cancel one. |
-| `operation_ended`, `not_cancellable` | `cancel` was asked for an operation that has ended, or for one that is not a start, code that runs or a plugin's run. |
+| `file_not_found`, `not_a_file` | Nothing is at a path on this computer that `upload` or `download` needs (the file to copy, or the folder to copy it to), or what is there is no file, such as a folder. For a path on the runtime, the operation ends `failed` with the error of the same name. |
+| `file_exists` | A file is at the destination of a `download` already, and `--overwrite` was not given. For an `upload`, the operation ends `failed` with the error of the same name. |
+| `file_not_allowed` | Only from the MCP server: it was started without `--files`, or the path is not in that folder ([Which files](#control-from-an-mcp-client)). |
+| `transfer_limit_reached` | 4 files are being copied already, as many as the app copies at once; wait for one to end, or cancel one. |
+| `operation_ended`, `not_cancellable` | `cancel` was asked for an operation that has ended, or for one that is not a start, code that runs, a plugin's run or a file's copy. |
 | `connection_failed`, `bad_response` | Something other than the app answered, or the connection broke. |
 | `unauthorized`, `invalid_request`, `unsupported_version`, `wrong_backend` | The request did not come from this version of `ctl`, for example after an update replaced the program while an older copy still runs. Restart the app. |
 
@@ -115,7 +123,7 @@ running app and does nothing on its own: it never starts the app, signs in or ru
   `unadopted`: the CLI is signed in to an account the app has not saved); `runtimes` (`running`,
   `unlisted_accounts`); `usage` (as `total` in `usage`); `activity`, a list of
   `installing_cli`, `adding_account`, `switching_account`, `starting_runtime`, `deploying`,
-  `running_code`, `stopping_runtimes` and `updating`.
+  `running_code`, `copying_files`, `stopping_runtimes` and `updating`.
 - **`accounts`:** `accounts` (each with `id`, `email`, `created_at`, `updated_at` and `usage`, the
   last reading saved with it), `active` (an `id`), `active_email`, `has_token` (the CLI is signed
   in), `unadopted`.
@@ -163,8 +171,9 @@ running app and does nothing on its own: it never starts the app, signs in or ru
   the runtime like any other, and the same limits apply.
 - **Refused, not queued.** A change that cannot happen now (an account being switched, the limit
   reached, the app closing, that runtime's auto-stop or forward being changed already, an
-  extension that is not due yet, a refresh under way, as much code running as the app follows, a
-  plugin running already) is refused with its code, and nothing waits to happen later.
+  extension that is not due yet, a refresh under way, as much code running as the app follows, as
+  many files being copied as it copies at once, a plugin running already) is refused with its
+  code, and nothing waits to happen later.
 - **`start`** starts a runtime on the active account. `--hardware` is `CPU`, `T4`, `L4`, `G4`,
   `A100`, `H100`, `V5E1` or `V6E1` (any case), `--name` a session name; everything else comes from
   Settings → Defaults, as the New session dialog fills it in. No option changes a limit (the
@@ -298,6 +307,45 @@ running app and does nothing on its own: it never starts the app, signs in or ru
   `failed` with `plugin_run_failed` when the plugin reports a failure or ends too early, with
   the error of the start when no runtime could be had, and with `orphan_suspected` when the
   runtime started for the plugin could not be stopped again and may still bill.
+- **`upload <runtime>`** and **`download <runtime>`** copy one file between this computer and a
+  runtime of the active account. `<runtime>` and `--account` name it as for `exec`. `--file` is the
+  file to copy, and `--to` where it goes: the path of the file to write, or a folder that is
+  there, where the file keeps its name. Left out, `--to` is `/content` for an upload, and the
+  folder `ctl` runs in for a download. A path on this computer is relative to that folder, and one
+  on the runtime to `/content`, where `exec` runs code too. On Windows, paths on this computer are
+  Windows paths, as anywhere else in the app. A download whose name a file here cannot have, on
+  Windows one with a colon, is refused until `--to` names the file to write.
+  - **What is there already:** a file at the destination is refused with `file_exists` unless
+    `--overwrite` is given, also one that appears there during the copy. It is replaced in one
+    step, once the new one has arrived whole, and the new one gets its permissions; until then,
+    and after a failure or a cancel, it stays as it was. A folder that is missing is not made.
+  - **Folders** are not copied (`not_a_file`). Pack one into an archive first and copy that: for a
+    download, `exec` can pack it on the runtime.
+  - **Size:** no limit but the free disk space. A file goes in parts, each checked by its SHA-256
+    and sent up to 3 times before the copy fails. The runtime's own disk needs room for up to
+    128 MiB of parts, and in an upload for the file too, also when it goes to a mounted Google
+    Drive. A file that changes while it is copied fails the copy when it is larger than 8 MiB (an
+    upload) or 128 MiB (a download).
+  - **Which files:** `ctl` runs as you, so it can copy any file on this computer that you can
+    read, and write wherever you can. The MCP server is
+    [held to one folder](#control-from-an-mcp-client).
+  - **Until it is done:** the copy goes on when `ctl` is stopped, and fails when the runtime stops,
+    the account is switched (`account_not_active`) or the app quits before all of the file has
+    arrived. After the last two, the parts it had on the runtime stay in its `/tmp` until the
+    runtime ends. An upload to a mounted Google Drive whose runtime ends in the last step can
+    leave a hidden `.colab-playground-file-….part` there. If the connection is lost for good or
+    the account is switched in that step, the operation ends `failed` and its error says that the
+    file may be in its place all the same.
+  - **Account changes** do not wait for a copy: they stop what it is sending at that moment. The
+    copy waits until the change is done, also while the user signs in to another account, and
+    goes on if its own is still the active one.
+
+  The preview holds `runtime` (as in `sessions`), `local_path`, `remote_path` (for an upload to a
+  folder, that folder), `bytes` (`null` for a download), `replaces_file` (whether a file is at the
+  destination; `null` for an upload) and `overwrite`: the app does not look at the runtime before
+  the copy starts. The operation has `runtime` (`id`, `label`), `local_path`, `remote_path`,
+  `bytes` (`null` until a download knows it), `transferred_bytes` and, once it succeeded,
+  `sha256`, that of the whole file.
 - **`refresh`** fetches the usage of every saved account and lists their runtimes again, as the
   window's refresh does. While the app manages runtimes, the cost-guard round that comes with it
   stops any of them that crossed one of its limits, as the rounds the app runs on its own do;
@@ -320,22 +368,24 @@ running app and does nothing on its own: it never starts the app, signs in or ru
   running and billing until their auto-stop, or, where there is none, until they are stopped. An
   auto-stop whose `auto_stop_on_runtime_at` is `null` holds only while the app runs, whichever
   account is active. Code that `exec` runs there keeps running too, but the app stops following
-  it: its operation ends `failed` with `account_not_active`. Colab may end any of those runtimes
-  that nothing is connected to, with the work on it
+  it: its operation ends `failed` with `account_not_active`, as does that of a file being copied.
+  Colab may end any of those runtimes that nothing is connected to, with the work on it
   ([COLAB_NOTES.md](COLAB_NOTES.md#when-colab-ends-a-runtime)). Signing in and removing an account
   stay in the window.
 - **Operations.** Every change answers `--yes` at once with `{"operation": {…}}`, as
   `ctl operation <id>` shows it: each waits on Colab or on a forward's connection, which takes
   seconds or longer, and the app answers one request at a time. An operation has `id`, `kind`
   (`start`, `stop`, `extend`, `forward`, `close_forward`, `set_auto_stop`, `exec`, `run_plugin`,
-  `refresh` or `switch_account`), `state` (`running`, `succeeded`, `failed` with an `error`, or `cancelled`),
+  `upload`, `download`, `refresh` or `switch_account`), `state` (`running`, `succeeded`, `failed`
+  with an `error`, or `cancelled`),
   `cancelling`, `started_at`, `ended_at` and `account` (`id`, `email`: the account it acts on, the
   one switched to for a switch, and `null` for a refresh, which covers every saved account). By
   kind, it has `runtime` (for a start `name`, `accelerator`, `high_mem`; for a stop, an
   extension, a set auto-stop or code `id`, `label`) or `forward` (as in the preview of
   `forward`); an extension also has `extend_by` and `outcome`, a set auto-stop `auto_stop_in` and
-  `outcome`, and code and a plugin what `exec` and `run-plugin` list. A refresh has `guard_round`, and a switch `from` (`id`,
-  `email`; `null` when no saved account was active). A start also has `progress`, its steps as
+  `outcome`, and code, a plugin and a file what `exec`, `run-plugin` and `upload` list. A refresh
+  has `guard_round`, and a switch `from` (`id`, `email`; `null` when no saved account was
+  active). A start also has `progress`, its steps as
   the window lists them (each with an `event` such as `allocating`, `waiting_for_capacity`,
   `probed`, `releasing`, `retrying` or `ready`; a wait for a free machine is one
   `waiting_for_capacity` step, its latest), and once it succeeded `outcome` (`name`,
@@ -355,9 +405,12 @@ running app and does nothing on its own: it never starts the app, signs in or ru
   `cancelled` with what the code wrote last in `output`. For a plugin, `cancel <id> --yes` does
   what Cancel on the Plugins page does: it stops the plugin's script, and a runtime started for it
   as well, while one that was there keeps running. A runtime that could not be stopped ends this
-  operation as `failed` with `orphan_suspected` too.
-  Only a start, code that runs or a plugin's run can be cancelled (`not_cancellable` for the
-  others: a forward that is still coming up ends when `close-forward` closes it), and not once it
+  operation as `failed` with `orphan_suspected` too. For a file, `cancel <id> --yes` stops the copy
+  and removes what had arrived; one whose file is being put in its place by then still ends
+  `succeeded`.
+  Only a start, code that runs, a plugin's run or a file's copy can be cancelled
+  (`not_cancellable` for the others: a forward that is still coming up ends when `close-forward`
+  closes it), and not once it
   has ended (`operation_ended`): a plugin that is ready ends with its runtime (`stop`). Nothing else cancels: a `ctl` that is stopped or killed while it waits
   leaves the operation running.
 - **How long an id lasts:** until the app quits, and the app keeps the 100 operations that ended
@@ -392,6 +445,12 @@ The backend is chosen as for `ctl`: add `"--mock"` to `args` (and
 `"env": {"COLAB_PLAYGROUND_CONFIG_DIR": "…"}` when the app uses one) to reach a copy that shows
 demo data. `mcp --help` prints the usage.
 
+**Which files it may copy:** none, until you name a folder. Add `"--files", "/path/to/a/folder"` to
+`args`, and `upload_file` and `download_file` read and write files in that folder and the folders
+in it, and nowhere else on this computer (`file_not_allowed`): a path that leads out of it with
+`..` or through a link is refused too. What an agent reads can talk it into copying a file you
+never meant to share, so give it a folder with nothing private in it.
+
 | Tool | Does what | Arguments |
 | --- | --- | --- |
 | `get_status` | `ctl status` | |
@@ -411,27 +470,48 @@ demo data. `mcp --help` prints the usage.
 | `cancel_operation` | `ctl cancel` | `id`, `yes` |
 | `run_code` | `ctl exec` | `runtime`, `code`, `language` (`python` or `bash`), `account`, `yes` |
 | `run_plugin` | `ctl run-plugin` | `plugin`, `inputs`, `runtime`, `account`, `hardware`, `name`, `yes` |
+| `upload_file` | `ctl upload` | `runtime`, `file`, `to`, `overwrite`, `account`, `yes` |
+| `download_file` | `ctl download` | `runtime`, `file`, `to`, `overwrite`, `account`, `yes` |
 
-- **Arguments:** a tool takes the arguments of its `ctl` command under the same names, with `_`
-  for `-` (`local_port` for `--local-port`), and checks them as `ctl` does, but for a shorter
-  `wait` (see **Waiting**); the description of each argument says which values it takes and what
-  the app uses when it is left out. Two tools take them another way. `run_code` takes the code
-  itself in `code`, at most 256 KiB, where `ctl exec` takes `--code` or `--file`, and `language`
-  where `ctl exec` takes `--bash`. `run_plugin` takes all inputs as one object in `inputs`, by id,
-  and no secret ones: what an agent passes to a tool stays in its conversation. A plugin runs
-  without a secret that is optional; one that requires it is run in the window or with
+- **Arguments:** a tool takes the arguments of its `ctl` command under the same names, with `_` for
+  `-` (`local_port` for `--local-port`), and checks them as `ctl` does, but for a shorter `wait`
+  (see **Waiting**); the description of each argument says which values it takes and what the app
+  uses when it is left out. A path on this computer is relative to the folder of `--files`, which is
+  also where a download goes without `to`. Two tools take their arguments another way. `run_code`
+  takes the code itself in `code`, at most 256 KiB, where `ctl exec` takes `--code` or `--file`, and
+  `language` where `ctl exec` takes `--bash`. `run_plugin` takes all inputs as one object in
+  `inputs`, by id, and no secret ones: what an agent passes to a tool stays in its conversation. A
+  plugin runs without a secret that is optional; one that requires it is run in the window or with
   `ctl run-plugin --secret`.
 - **Answers:** what `ctl` would print, as the call's text and as its structured content. The call
   is an error (`isError`) when `ok` is `false`, with the codes in the table above; arguments the
   tool cannot take answer `invalid_arguments` that way too.
-- **Changes:** a tool that takes `yes` answers with a preview unless `yes` is `true`, as `ctl`
-  does without `--yes`. The tools say which of them only read, which add something (start,
-  extend, forward, set an auto-stop) and which can end or delete something (stop, close a
-  forward, cancel, refresh with its cost-guard round, switch accounts with the forwards it
-  closes, run code or a plugin), so a client that asks before a call can tell them apart.
+- **Changes:** a tool that takes `yes` answers with a preview unless `yes` is `true`, as `ctl` does
+  without `--yes`. The tools say which of them only read, which add something (start, extend,
+  forward, set an auto-stop) and which can end or delete something (stop, close a forward, cancel,
+  refresh with its cost-guard round, switch accounts with the forwards it closes, run code or a
+  plugin, copy a file, which can replace one), so a client that asks before a call can tell them
+  apart.
 - **Waiting:** `get_operation` waits at most 30 seconds in one call, because clients commonly
   give up on a call after a minute. Calling it again waits more; the operation goes on either way.
 - **Cancelling:** calls are answered one at a time, in the order they came. A call that the client
   cancels before its turn is left undone. One that has reached the app goes on, as a `ctl`
   request does, and an operation it began ends on its own or with `cancel_operation`.
 - **Protocol versions:** 2024-11-05 to 2025-11-25, and 2026-07-28. The server offers tools only.
+
+### Compared with Google's `colab-mcp`
+
+Google's [colab-mcp](https://github.com/googlecolab/colab-mcp) (as of December 2026) connects an
+agent to a notebook that is open in your browser. The two do different things and can be used side
+by side:
+
+| | `colab-playground mcp` | `colab-mcp` |
+| --- | --- | --- |
+| Works on | The runtimes the app lists on your saved accounts, with no browser open | The notebook in the browser tab it opened |
+| Tools | The ones above, always the same | One of its own, `open_colab_browser_connection`. The notebook page adds the others, for working on its cells, once it is connected, so the client must notice a tool list that changes (`notifications/tools/list_changed`) |
+| Running code | `run_code` runs a program of its own on the runtime. It shares no variables with a notebook or with the call before it, can run for hours, and is followed by its operation to an exit code | Code goes into cells of the notebook and runs in its kernel, so variables stay from one cell to the next, and the results stay in the notebook |
+| Runtimes and costs | Starts, stops and extends runtimes within the limits you set, and answers with a preview before each change | Uses the runtime the notebook is connected to |
+| Files | `upload_file` and `download_file` | No tool of its own |
+
+Take `colab-mcp` to work on a notebook together with an agent, and this server to have an agent
+manage runtimes and run jobs on them.

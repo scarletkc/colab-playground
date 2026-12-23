@@ -26,6 +26,7 @@ mod sessions;
 mod settings_page;
 mod shortcuts;
 mod titlebar;
+mod transfer;
 mod tray;
 mod updates;
 mod usage;

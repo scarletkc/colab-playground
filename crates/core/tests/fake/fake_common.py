@@ -63,6 +63,13 @@ DEFAULT_KNOBS = {
     "drive_legacy_no_reply": False,   # 0.8.0 behavior: leave kernel unanswered on propagation failure
     "drive_handover_hold": False,     # handing the Drive consent over waits while set
     "drive_mount_hold": False,        # a Drive mount waits while set, once it has the consent
+    "transfer_errors": 0,             # requests of `upload` and `download` that still fail
+    "transfer_error": "http",         # how: "http", "connection" or "damaged" (a wrong copy, reported as done)
+    "transfer_hold": False,           # `upload` and `download` wait while set
+    "place_answers_lost": 0,          # calls that put an upload in its place, and lose the connection then
+    "place_hold": False,              # such a call waits while set, once the file is in its place
+    "place_ends_runtime": False,      # ...as the runtime ends
+    "place_written_over": False,      # ...and something else writes as many bytes over the file
     "keyring_during_refresh": None,   # {"<service>\u0000<user>": value or null}, applied by the next token refresh
 }
 RATES = {"NONE": 0.08, "T4": 1.76, "L4": 4.82, "G4": 8.2, "A100": 11.77, "H100": 18.3, "V5E1": 3.9, "V6E1": 6.4}
