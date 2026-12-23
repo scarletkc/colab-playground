@@ -7,7 +7,9 @@ for the consent and mounts once it gets it, or ends with the error it was answer
 user allowed access is the server knob `drive_consent`; what the kernel was answered, and which
 kernel it was (`null` for one the CLI would start), is kept with the runtime in the fake state.
 Models google-colab-cli 0.8.1 by default (reporting propagation failure and sending an empty reply);
-set `drive_legacy_no_reply` for 0.8.0's silent no-reply behavior.
+set `drive_legacy_no_reply` for 0.8.0's silent no-reply behavior, and `drive_error_exits` for the
+versions after 0.8.1, which exit 1 when the mount failed in the kernel. `drive_late` is how many more
+times the consent reaches the kernel only after it stopped waiting.
 """
 
 import sys
@@ -31,6 +33,15 @@ def _wait_knob(name):
     end = time.time() + 60
     while fc.knob(name) and time.time() < end:
         time.sleep(0.05)
+
+
+def _take_late():
+    s = fc.server()
+    left = s["knobs"].get("drive_late", 0)
+    if left:
+        s["knobs"]["drive_late"] = left - 1
+        fc.save_server(s)
+    return bool(left)
 
 
 def show_drive_auth_url(uri):
@@ -64,8 +75,9 @@ class ColabRuntime:
                    if m.get("parent_header") == REQUEST_HEADER
                    and m["content"]["value"].get("colab_msg_id") == REQUEST_ID]
         answer = answers[0] if answers else None
+        late = answer is not None and "error" not in answer and _take_late()
         self.drive.setdefault("answers", []).append(
-            None if answer is None else ("error" if "error" in answer else "ok"))
+            None if answer is None else "error" if "error" in answer else "late" if late else "ok")
         self.drive.setdefault("kernels", []).append(self.kernel_id)
         if answer is not None and "error" in answer:
             return [{"output_type": "error", "ename": "MessageError", "evalue": answer["error"],
@@ -73,7 +85,7 @@ class ColabRuntime:
         if self.drive.get("mounted"):
             return [{"text": 'Drive already mounted at /content/drive; to attempt to forcibly remount, '
                              'call drive.mount("/content/drive", force_remount=True).\n'}]
-        if answer is None:
+        if answer is None or late:
             # Unanswered, the real kernel waits two minutes and mounts without the consent.
             return [{"output_type": "error", "ename": "ValueError", "evalue": "mount failed",
                      "traceback": ["ValueError: mount failed"]}]
@@ -135,14 +147,17 @@ def run_automation(name, op, code, allow_stdin=False, path=None, timeout=None, d
         return True
 
     runtime.colab_request_hook = drivefs_hook
-    for out in runtime.execute_code(code, allow_stdin=allow_stdin, timeout=timeout):
+    outputs = runtime.execute_code(code, allow_stdin=allow_stdin, timeout=timeout)
+    for out in outputs:
         (sys.stdout if "text" in out else sys.stderr).write(
             out["text"] if "text" in out else "".join(out["traceback"]) + "\n")
     sys.stdout.flush()
+    failed = any(out.get("output_type") == "error" for out in outputs)
+    return 1 if failed and fc.knob("drive_error_exits") else 0
 
 
 def drivemount(session, drive):
     code = "from google.colab import drive\ndrive.mount('/content/drive')"
     sys.stdout.write("[colab] Mounting Google Drive to '/content/drive' on %s...\n" % session)
-    run_automation(session, "drivemount", code, allow_stdin=True, path="/content/drive",
-                   timeout=600, drive=drive)
+    return run_automation(session, "drivemount", code, allow_stdin=True, path="/content/drive",
+                          timeout=600, drive=drive)
