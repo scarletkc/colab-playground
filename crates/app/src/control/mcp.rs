@@ -147,7 +147,7 @@ struct Files {
 
 impl Files {
     fn new(given: &str) -> Result<Files, CtlError> {
-        let open = || {
+        let open = || -> io::Result<Files> {
             let folder = std::path::absolute(given)?;
             let real = fs::canonicalize(&folder)?;
             if !real.is_dir() {
@@ -155,7 +155,7 @@ impl Files {
             }
             Ok(Files { folder, real })
         };
-        open().map_err(|error: io::Error| CtlError::UnusablePath {
+        open().map_err(|error| CtlError::UnusablePath {
             path: given.to_owned(),
             reason: error.to_string(),
         })
@@ -173,7 +173,7 @@ impl Files {
         };
         let path = self.folder.join(given);
         // Before the path is looked at: looking at one on another computer signs in there.
-        if !path.starts_with(&self.folder) {
+        if !path.starts_with(&self.folder) && !path.starts_with(&self.real) {
             return Err(outside());
         }
         let real = match fs::canonicalize(&path) {
@@ -1324,7 +1324,8 @@ running.",
         description: "How a change begun by another tool is going: running, succeeded, failed \
 or cancelled, with a start's progress, the outcome of a start, an extension or a new auto-stop, \
 the output and exit code of code that run_code runs, the stage, the log and the local URLs of a \
-plugin that run_plugin runs, and how much of a file is copied. With wait, it first waits up to that many seconds for the \
+plugin that run_plugin runs, and how much of a file is copied. \
+With wait, it first waits up to that many seconds for the \
 operation to end; still running after the wait is not a failure.",
         effect: Effect::Reads,
         params: &[
@@ -1361,7 +1362,8 @@ operation to end; still running after the wait is not a failure.",
         title: "Cancel a start, code, a plugin or a file's copy",
         description: "Cancels a runtime start that is still under way and gives back anything \
 it got, stops code that run_code runs, stops a plugin that run_plugin runs, with the runtime \
-started for it, or stops copying a file, which leaves nothing at its destination. Only these can be cancelled; a forward that is still coming up ends when \
+started for it, or stops copying a file, whose destination stays as it was. Only these can be \
+cancelled; a forward that is still coming up ends when \
 close_forward closes it. Without yes: true it cancels nothing and answers with a preview. With \
 yes: true it answers at once; follow it with get_operation: a start or a plugin ends cancelled \
 once no runtime it got is left billing, or failed with orphan_suspected if one could not be given \
