@@ -7,7 +7,7 @@ use ely_gpui_component::{
     buttons::{ButtonVariant, IconButton},
     data_display::{Badge, Tone},
     feedback::{Alert, EmptyState, InlineMessage},
-    layout::{Card, CardHeader, Page},
+    layout::{Card, CardHeader},
     primitives::{IconName, Severity, Tooltip},
     theme::{ActiveTheme, ControlSize, TextSize},
     typography::Caption,
@@ -25,6 +25,7 @@ use crate::{
     state::{AccountRow, AppState, Op, RemoveBlock, SignInStatus, usage_is_stale},
     ui::{
         error_view, metrics,
+        page::Page,
         parts::{action_btn, busy_line, captioned, col, figure, on_state, row, wrap_row},
         tagged,
         usage::{self, unmanaged_warning},

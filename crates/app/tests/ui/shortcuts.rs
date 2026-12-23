@@ -265,3 +265,14 @@ fn a_page_command_opens_the_closed_window_to_its_dialog(cx: &mut TestAppContext)
     assert!(form_open, "showing the form that was open");
     assert_eq!(route, Route::Sessions, "which still holds the page");
 }
+
+#[gpui::test]
+fn a_page_command_brings_back_a_window_out_of_sight(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.cx.deactivate_window();
+    app.update_now(|state, cx| {
+        state.show_page(Route::Plugins, cx);
+        assert!(state.has_show_request(), "a minimised window comes back");
+    });
+    assert_eq!(app.route(), Route::Plugins);
+}

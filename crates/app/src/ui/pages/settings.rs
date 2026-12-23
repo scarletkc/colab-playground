@@ -7,7 +7,6 @@ use ely_gpui_component::{
     buttons::{Button, ButtonVariant, CopyButton},
     data_display::{Badge, Tone},
     forms::{Choice, Select, Switch},
-    layout::Page,
     primitives::{IconName, Tooltip},
     settings::{SettingsRow, SettingsSection, ThemeSelector},
     shell::{ZoomControl, ZoomStep},
@@ -29,6 +28,7 @@ use crate::{
     ui::{
         Inputs, metrics,
         overlays::unsupported_reason,
+        page::Page,
         parts::{action_btn, row, wrap_row},
         tagged,
     },
