@@ -396,6 +396,12 @@ impl AppState {
                 }
                 if let Ok(outcome) = &result {
                     let name = outcome.name.clone();
+                    // Accounts change only once no start is under way, so it is on this one.
+                    if let Some(account) =
+                        state.accounts.ready().and_then(|view| view.active.clone())
+                    {
+                        state.earlier_runs_replaced(&account, &name, None);
+                    }
                     state.toast_done(
                         tr_args(cx, keys::PROVISION_READY_TOAST, &[("name", &name)]),
                         cx,

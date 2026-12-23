@@ -367,6 +367,9 @@ def cmd_stop(state_path, args):
         err("[colab] Session '%s' not found." % session)
         return 1
     out("[colab] Stopping session '%s'..." % session)
+    if fc.knob("stop_fails"):
+        err("[colab] Connection was lost.")
+        return 1
     # The real CLI drops the record last, after shutting the kernel down and releasing the
     # runtime over the network; `stop_hold` stretches that time for a test.
     end = time.time() + 60

@@ -21,6 +21,7 @@ mod mcp;
 mod owner;
 
 use std::{
+    collections::BTreeMap,
     ffi::OsString,
     fmt,
     path::{Path, PathBuf},
@@ -32,6 +33,7 @@ use colab_playground_core::{
 };
 use serde::{Deserialize, Serialize};
 
+pub(crate) use ctl::check_run_target;
 pub use ctl::{CtlArgs, CtlError, Outcome, parse_args, run as run_ctl, usage as ctl_usage};
 pub use mcp::{run as run_mcp, usage as mcp_usage};
 pub use owner::{Claim, Owner, Service, answer, claim, claim_within, listen, mark_quitting, serve};
@@ -72,6 +74,7 @@ pub enum Command {
     Accounts,
     Sessions,
     Usage,
+    Plugins,
     Start(StartArgs),
     Stop(StopArgs),
     Extend(ExtendArgs),
@@ -83,15 +86,17 @@ pub enum Command {
     Operation(OperationArgs),
     Cancel(CancelArgs),
     Exec(ExecArgs),
+    RunPlugin(RunPluginArgs),
 }
 
 impl Command {
     /// The commands that read and take no arguments, in the order `ctl`'s usage lists them.
-    pub const READ: [Command; 4] = [
+    pub const READ: [Command; 5] = [
         Command::Status,
         Command::Accounts,
         Command::Sessions,
         Command::Usage,
+        Command::Plugins,
     ];
 
     pub fn name(&self) -> &'static str {
@@ -101,6 +106,7 @@ impl Command {
             Command::Accounts => "accounts",
             Command::Sessions => "sessions",
             Command::Usage => "usage",
+            Command::Plugins => "plugins",
             Command::Start(_) => "start",
             Command::Stop(_) => "stop",
             Command::Extend(_) => "extend",
@@ -112,6 +118,7 @@ impl Command {
             Command::Operation(_) => "operation",
             Command::Cancel(_) => "cancel",
             Command::Exec(_) => "exec",
+            Command::RunPlugin(_) => "run-plugin",
         }
     }
 
@@ -131,6 +138,7 @@ impl Command {
                 | Command::SwitchAccount(_)
                 | Command::Cancel(_)
                 | Command::Exec(_)
+                | Command::RunPlugin(_)
         )
     }
 }
@@ -261,6 +269,57 @@ pub struct ExecArgs {
     pub yes: bool,
 }
 
+/// Runs a plugin on a new runtime of the active account, or on one of its runtimes that is there,
+/// as the Plugins page's form does. What the caller leaves out is what the form fills in.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunPluginArgs {
+    /// Its id, as `plugins` lists them.
+    pub plugin: String,
+    /// Values by input id, as text whatever the input's type. A secret input is refused here.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inputs: BTreeMap<String, String>,
+    /// Values of secret inputs by id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub secrets: BTreeMap<String, Secret>,
+    /// The runtime to run on: a session name, a name in the Colab CLI or an endpoint, as
+    /// `sessions` lists them. `None`: a new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
+    /// An account's email or id, for a name that more than one account has. Only with `runtime`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// The new runtime's hardware. `None`: what the plugin asks for, else the Defaults'.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accelerator: Option<Accelerator>,
+    /// The new runtime's name. `None`: one made up for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub yes: bool,
+}
+
+/// The value of a plugin's secret input. Never printed, logged or put on a command line.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(value: impl Into<String>) -> Self {
+        Secret(value.into())
+    }
+
+    pub(crate) fn into_value(self) -> String {
+        self.0
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret(…)")
+    }
+}
+
 /// One request line.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Request {
@@ -315,8 +374,8 @@ pub enum Code {
     /// More than one listed runtime has that name or endpoint.
     AmbiguousRuntime,
     AlreadyStopping,
-    /// Extending, setting an auto-stop, forwarding and running code need the runtime's account
-    /// to be the active one.
+    /// Extending, setting an auto-stop, forwarding and running code or a plugin need the
+    /// runtime's account to be the active one.
     AccountNotActive,
     /// The runtime has no auto-stop to extend: it was opened elsewhere, or its auto-stop is off.
     NoAutoStop,
@@ -327,7 +386,8 @@ pub enum Code {
     /// The runtime has no session name to forward it or run code on it by (such as one opened
     /// in the browser).
     UnnamedRuntime,
-    /// Another forward of the app listens on that port of this computer.
+    /// Another forward of the app listens on that port of this computer, or on the one a
+    /// plugin's endpoint would be forwarded to.
     PortInUse,
     /// That port of that runtime is being forwarded already.
     AlreadyForwarding,
@@ -339,7 +399,8 @@ pub enum Code {
     AlreadyClosing,
     /// `set-auto-stop` named a runtime that has an auto-stop; `extend` moves it.
     HasAutoStop,
-    /// `set-auto-stop` named a runtime this app did not start, so it has no watchdog to arm.
+    /// `set-auto-stop` or `run-plugin` named a runtime this app did not start, so it has no
+    /// watchdog to arm, and the window offers it no plugin.
     NotManaged,
     /// A refresh of the usage is under way already, from the window, its timer or the command
     /// line.
@@ -355,10 +416,18 @@ pub enum Code {
     /// is from before the app restarted).
     UnknownOperation,
     OperationEnded,
-    /// Only a start, or code that runs, can be cancelled.
+    /// Only a start, code that runs or a plugin's run can be cancelled.
     NotCancellable,
     /// As much code runs as the app follows at once.
     CodeLimitReached,
+    /// No installed plugin has that id.
+    NoSuchPlugin,
+    /// The plugin is disabled in the window.
+    PluginDisabled,
+    /// An input is missing, not one the plugin has, or not a value it takes.
+    InvalidInput,
+    /// A plugin runs already, from the window or the command line; the app runs one at a time.
+    PluginRunning,
 }
 
 /// Where an operation that a command that changes something began stands.
@@ -649,6 +718,46 @@ mod tests {
             lock_file(dir, Flavor::Mock),
             endpoint_file(dir, Flavor::Mock)
         );
+    }
+
+    #[test]
+    fn a_plugin_run_travels_with_its_secrets_and_never_shows_them() {
+        use super::{RunPluginArgs, Secret};
+
+        let run = Command::RunPlugin(RunPluginArgs {
+            plugin: "llama-cpp".into(),
+            inputs: [("port".to_owned(), "8001".to_owned())].into(),
+            secrets: [("api_key".to_owned(), Secret::new("sk-1"))].into(),
+            yes: true,
+            ..RunPluginArgs::default()
+        });
+        let line = serde_json::to_string(&run).expect("serialises");
+        assert_eq!(
+            line,
+            r#"{"command":"run_plugin","args":{"plugin":"llama-cpp","inputs":{"port":"8001"},"secrets":{"api_key":"sk-1"},"yes":true}}"#
+        );
+        assert_eq!(serde_json::from_str::<Command>(&line).expect("parses"), run);
+        assert!(run.changes());
+        let shown = format!("{run:?}");
+        assert!(
+            !shown.contains("sk-1") && shown.contains("api_key"),
+            "{shown}"
+        );
+
+        let preview: Command =
+            serde_json::from_str(r#"{"command":"run_plugin","args":{"plugin":"hello-web"}}"#)
+                .expect("parses");
+        assert!(matches!(preview, Command::RunPlugin(args) if !args.yes));
+        for refused in [
+            r#"{"command":"run_plugin","args":{}}"#,
+            r#"{"command":"run_plugin","args":{"plugin":"hello-web","inputs":{"port":8001}}}"#,
+            r#"{"command":"run_plugin","args":{"plugin":"hello-web","drive":true}}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<Command>(refused).is_err(),
+                "{refused} is refused, not read as something else"
+            );
+        }
     }
 
     #[test]

@@ -52,6 +52,7 @@ DEFAULT_KNOBS = {
     "kernel_restarted": False,        # the kernel lost the secrets the launcher kept for the polls
     "ssh_busy": False,                # proxy-mode answers HTTP 429
     "stop_hold": False,               # `stop` waits while set, before it ends the session
+    "stop_fails": False,              # `stop` loses its connection and ends nothing
     "proxy_record_pruned": False,     # `ssh --proxy-mode` finds its session's record gone
     "watchdog_start_fails": False,    # a started watchdog exits at once
     "keyring_locked": False,          # keyring reads fail

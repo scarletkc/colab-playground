@@ -20,7 +20,9 @@ use crate::guard::Decision;
 use crate::hf::HfModel;
 use crate::host::{Line, ProbeReport};
 use crate::outside::CliSession;
-use crate::plugins::{InputValue, PluginInfo, PluginList, PluginPreview, ResolvedEndpoint};
+use crate::plugins::{
+    InputValue, Manifest, PluginInfo, PluginList, PluginPreview, ResolvedEndpoint,
+};
 use crate::provision::{ProvisionEvent, ProvisionOutcome, ProvisionSpec};
 use crate::quant::GgufListing;
 use crate::sessions::{Accelerator, HardwareRate, StopReason, TrackedSession, WatchdogInfo};
@@ -663,9 +665,10 @@ pub fn accelerator_prefix(a: Accelerator) -> String {
     }
 }
 
-pub fn run_template(info: &PluginInfo, defaults: &Defaults, taken: &[String]) -> PluginRunSpec {
-    let m = &info.manifest;
-    let mut spec = defaults.provision_spec(generate_session_name(&m.id, taken));
+/// The runtime `name` that a run of the plugin `m` starts unless the user asks for another: the
+/// hardware the plugin asks for, and the defaults for the rest.
+pub fn run_provision(m: &Manifest, defaults: &Defaults, name: String) -> ProvisionSpec {
+    let mut spec = defaults.provision_spec(name);
     if let Some(a) = m.provision.accelerator {
         spec.accelerator = a;
     }
@@ -676,6 +679,12 @@ pub fn run_template(info: &PluginInfo, defaults: &Defaults, taken: &[String]) ->
     if !spec.accelerator.is_gpu() {
         spec.min_vram_mib = None;
     }
+    spec
+}
+
+pub fn run_template(info: &PluginInfo, defaults: &Defaults, taken: &[String]) -> PluginRunSpec {
+    let m = &info.manifest;
+    let spec = run_provision(m, defaults, generate_session_name(&m.id, taken));
     let inputs = m
         .inputs
         .iter()

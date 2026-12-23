@@ -100,6 +100,8 @@ catalog_keys! {
     CTL_CANCELLING_TOAST => "app.control.cancelling_toast",
     CTL_RUNNING_CODE_TOAST => "app.control.running_code_toast",
     CTL_STOPPING_CODE_TOAST => "app.control.stopping_code_toast",
+    CTL_RUNNING_PLUGIN_TOAST => "app.control.running_plugin_toast",
+    CTL_CANCELLING_PLUGIN_TOAST => "app.control.cancelling_plugin_toast",
     CTL_EXTENDING_TOAST => "app.control.extending_toast",
     CTL_FORWARDING_TOAST => "app.control.forwarding_toast",
     CTL_CLOSING_FORWARD_TOAST => "app.control.closing_forward_toast",

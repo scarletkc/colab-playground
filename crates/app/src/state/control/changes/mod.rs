@@ -1,18 +1,18 @@
 //! What `colab-playground ctl` may change: starting and stopping runtimes, extending or setting
-//! their auto-stop, forwarding their ports, refreshing what the app shows, switching accounts,
-//! and the operations that follow those changes.
+//! their auto-stop, forwarding their ports, running code and plugins on them, refreshing what the
+//! app shows, switching accounts, and the operations that follow those changes.
 //! A command that changes something changes nothing without `yes`: it answers with what it
 //! would do, from what the window's own confirmation shows, or is refused with the code the
-//! change would get. A start goes through the New session dialog's provision, and the rest
-//! through what the window's own buttons call, so the window shows them, the quit prompt knows
-//! about them and the same limits hold. No argument loosens a cost guard; those stay with the
-//! person at the window, and so does cancelling an auto-stop. An extension adds what the
-//! window's Extend adds, and only once no more than that is left: a program in a loop could
-//! otherwise pile up time without end, and the runtime limit can be the only cost guard the user
-//! has on. Setting an auto-stop gives one only to a runtime that has none, so it cannot stand in
-//! for an extension. A change that would get in the way of what the window is doing (closing,
-//! updating, changing accounts, a start under way, a dialog holding what someone entered) is
-//! refused, not queued.
+//! change would get. A start goes through the New session dialog's provision, a plugin through
+//! the Plugins page's run, and the rest through what the window's own buttons call, so the window
+//! shows them, the quit prompt knows about them and the same limits hold. No argument loosens a
+//! cost guard; those stay with the person at the window, and so does cancelling an auto-stop. An
+//! extension adds what the window's Extend adds, and only once no more than that is left: a
+//! program in a loop could otherwise pile up time without end, and the runtime limit can be the
+//! only cost guard the user has on. Setting an auto-stop gives one only to a runtime that has
+//! none, so it cannot stand in for an extension. A change that would get in the way of what the
+//! window is doing (closing, updating, changing accounts, a start under way, a dialog holding
+//! what someone entered) is refused, not queued.
 //!
 //! Each change gets an operation id: every one waits on a backend call, which the owner, which
 //! answers one request at a time, never waits for. The record keeps the outcome itself, because
@@ -79,6 +79,7 @@ impl Refusal {
 }
 
 mod exec;
+mod plugin;
 
 pub use exec::{CODE_POLL, OUTPUT_KEPT, RUNNING_CODE_LIMIT};
 
@@ -88,9 +89,10 @@ pub(crate) struct Operations {
     count: u64,
     /// Oldest first.
     list: Vec<Operation>,
-    /// The name a preview of a start without a name showed, by hardware: the start after it
-    /// uses that name, as the dialog starts under the name it shows.
-    suggested: HashMap<Accelerator, String>,
+    /// The name that a preview of a start or a plugin's run without a name showed, by what the
+    /// name begins with: the start or run after it uses that name, as the window starts under
+    /// the name it shows.
+    suggested: HashMap<String, String>,
 }
 
 impl Default for Operations {
@@ -154,6 +156,7 @@ struct Operation {
 
 enum Kind {
     Exec(exec::Exec),
+    RunPlugin(plugin::Run),
     Start {
         name: String,
         accelerator: Accelerator,
@@ -303,7 +306,7 @@ struct OperationAnswer<'a> {
     #[serde(flatten)]
     kind: KindAnswer<'a>,
     state: OperationState,
-    /// A cancel was asked and the start is still winding down.
+    /// A cancel was asked and what it cancels is still winding down.
     cancelling: bool,
     #[serde(serialize_with = "serde_secs::option::serialize")]
     started_at: Option<SystemTime>,
@@ -318,6 +321,7 @@ struct OperationAnswer<'a> {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum KindAnswer<'a> {
     Exec(exec::ExecAnswer<'a>),
+    RunPlugin(Box<plugin::RunAnswer<'a>>),
     Start {
         runtime: NewRuntime<'a>,
         progress: &'a [ProvisionEvent],
@@ -459,29 +463,20 @@ impl AppState {
             .unwrap_or_else(|| self.defaults().accelerator);
         let name = args
             .name
-            .unwrap_or_else(|| self.suggested_name(accelerator));
+            .unwrap_or_else(|| self.suggested_name(&accelerator_prefix(accelerator)));
         let mut spec = self.defaults().provision_spec(name);
         spec.accelerator = accelerator;
         // As the form does: a GPU memory minimum belongs to GPUs only.
         if !accelerator.is_gpu() {
             spec.min_vram_mib = None;
         }
-        spec.validate()
-            .map_err(|e| Refusal::new(Code::InvalidRequest, e.to_string()))?;
-        // Refused here, so a preview says what the start would do; core refuses it too.
-        if self.is_being_started(&spec.name) {
-            return Refusal::err(
-                Code::InvalidRequest,
-                format!(
-                    "{} is being started already; wait for it, cancel it, or give another --name",
-                    spec.name
-                ),
-            );
-        }
+        self.new_runtime_refusal(&spec)?;
         if !args.yes {
-            return Ok(self.start_preview(&account, email.as_deref(), &spec));
+            return Ok(self.reply_preview(self.start_preview(&account, email.as_deref(), &spec)));
         }
-        self.operations.suggested.remove(&spec.accelerator);
+        self.operations
+            .suggested
+            .remove(&accelerator_prefix(spec.accelerator));
         let name = spec.name.clone();
         let id = self.begin_operation(
             Some(account),
@@ -509,8 +504,14 @@ impl AppState {
                  stays as it is until it is started or closed there",
             );
         }
-        if let Some(reached) = self.session_limit_reached() {
-            return Refusal::err(
+        self.session_limit_refusal()?;
+        Ok(active)
+    }
+
+    fn session_limit_refusal(&self) -> Result<(), Refusal> {
+        match self.session_limit_reached() {
+            None => Ok(()),
+            Some(reached) => Refusal::err(
                 Code::SessionLimitReached,
                 format!(
                     "this app starts at most {} runtimes per account, and {} has {}. It is this \
@@ -519,9 +520,39 @@ impl AppState {
                     reached.email.as_deref().unwrap_or("the active account"),
                     reached.counted.join(", ")
                 ),
+            ),
+        }
+    }
+
+    /// Why a runtime cannot be started as `spec` says. Core refuses it too, but here a preview
+    /// says it already.
+    fn new_runtime_refusal(&self, spec: &ProvisionSpec) -> Result<(), Refusal> {
+        spec.validate()
+            .map_err(|e| Refusal::new(Code::InvalidRequest, e.to_string()))?;
+        if self.is_being_started(&spec.name) {
+            return Refusal::err(
+                Code::InvalidRequest,
+                format!(
+                    "{} is being started already; wait for it, cancel it, or give another --name",
+                    spec.name
+                ),
             );
         }
-        Ok(active)
+        let taken = self.runtimes().ready().is_some_and(|view| {
+            view.runtimes.iter().any(|runtime| {
+                runtime.on_active_account && runtime.id.name.as_deref() == Some(spec.name.as_str())
+            })
+        });
+        if taken {
+            return Refusal::err(
+                Code::InvalidRequest,
+                format!(
+                    "a runtime named {} is running already; give another --name",
+                    spec.name
+                ),
+            );
+        }
+        Ok(())
     }
 
     /// Whether the New session dialog is open with what someone entered: the form, or after a
@@ -560,7 +591,8 @@ impl AppState {
     }
 
     /// The active account and its email, or why nothing tied to it can happen now: a start, or
-    /// extending, setting an auto-stop on, forwarding or running code on one of its runtimes.
+    /// extending, setting an auto-stop on, forwarding or running code or a plugin on one of its
+    /// runtimes.
     fn active_account(&self) -> Result<(AccountId, Option<String>), Refusal> {
         self.changes_refusal()?;
         // What is tied to the active account would run under a switch or sign-in opened before
@@ -624,8 +656,8 @@ impl AppState {
                 Code::AccountNotActive,
                 format!(
                     "{label} is on {}, and the active account is {}. Extending, setting an \
-                     auto-stop, forwarding and running code need the runtime's account to be the \
-                     active one; `switch-account` switches to it",
+                     auto-stop, forwarding and running code or a plugin need the runtime's \
+                     account to be the active one; `switch-account` switches to it",
                     runtime
                         .account_email
                         .as_deref()
@@ -683,9 +715,9 @@ impl AppState {
         Ok(())
     }
 
-    /// A name for a start without one, with the hardware's prefix. A preview remembers it, so
+    /// A name for a new runtime without one, beginning with `prefix`. A preview remembers it, so
     /// the start that follows gets the name the preview showed.
-    fn suggested_name(&mut self, accelerator: Accelerator) -> String {
+    fn suggested_name(&mut self, prefix: &str) -> String {
         let mut taken: Vec<String> = self
             .sessions
             .runtimes
@@ -699,16 +731,19 @@ impl AppState {
             .unwrap_or_default();
         // A start under way has its runtime listed under its name only once it has one.
         taken.extend(self.starts().iter().map(|s| s.session.spec.name.clone()));
-        if let Some(name) = self.operations.suggested.get(&accelerator)
+        if let Some(name) = self.operations.suggested.get(prefix)
             && !taken.contains(name)
         {
             return name.clone();
         }
-        let name = generate_session_name(&accelerator_prefix(accelerator), &taken);
-        self.operations.suggested.insert(accelerator, name.clone());
+        let name = generate_session_name(prefix, &taken);
+        self.operations
+            .suggested
+            .insert(prefix.to_owned(), name.clone());
         name
     }
 
+    /// What starting `spec` would do.
     fn start_preview(
         &self,
         account: &AccountId,
@@ -739,7 +774,7 @@ impl AppState {
         let limit = self.defaults().max_concurrent_sessions.max(1);
         let counted = self.counted_toward_limit();
         let allows = counted.as_ref().map(|c| (c.len() as u32) < limit);
-        self.reply_preview(json!({
+        json!({
             "account": AccountAnswer { id: account, email },
             "name": &spec.name,
             "accelerator": spec.accelerator,
@@ -756,7 +791,7 @@ impl AppState {
                 "counted": counted,
                 "allows": allows,
             },
-        }))
+        })
     }
 
     /// `stop`: a runtime on any saved account, named as `sessions` lists it.
@@ -902,10 +937,7 @@ impl AppState {
         };
         spec.validate()
             .map_err(|e| Refusal::new(Code::InvalidRequest, e.to_string()))?;
-        if let Some(taken) = self
-            .tunnels()
-            .find(|t| t.spec.local_port == spec.local_port && !t.state.is_terminal())
-        {
+        if let Some(taken) = self.forward_on(spec.local_port) {
             return Refusal::err(
                 Code::PortInUse,
                 format!(
@@ -1377,8 +1409,8 @@ impl AppState {
         self.operation_reply(id)
     }
 
-    /// `cancel`: stops a start that is under way, which gives back any runtime it got, or code
-    /// that runs.
+    /// `cancel`: stops a start that is under way, which gives back any runtime it got, code that
+    /// runs, or a plugin's run.
     pub(super) fn control_cancel(
         &mut self,
         args: CancelArgs,
@@ -1398,9 +1430,8 @@ impl AppState {
                 ),
             );
         }
-        let is_exec = match &operation.kind {
-            Kind::Exec(_) => true,
-            Kind::Start { .. } => false,
+        match &operation.kind {
+            Kind::Exec(_) | Kind::Start { .. } | Kind::RunPlugin(_) => {}
             Kind::Stop { .. } => {
                 return Refusal::err(
                     Code::NotCancellable,
@@ -1427,19 +1458,18 @@ impl AppState {
                     "this operation cannot be cancelled; it ends on its own in a moment",
                 );
             }
-        };
+        }
         if !args.yes {
             return Ok(self.reply_preview(json!({
                 "operation": self.operation_answer(operation),
             })));
         }
-        if is_exec {
-            return self.control_cancel_exec(&args.id, cx);
-        }
-        let Kind::Start { name, .. } = &operation.kind else {
-            unreachable!()
+        let name = match &operation.kind {
+            Kind::Exec(_) => return self.control_cancel_exec(&args.id, cx),
+            Kind::RunPlugin(_) => return self.control_cancel_run(&args.id, cx),
+            Kind::Start { name, .. } => name.clone(),
+            _ => unreachable!(),
         };
-        let name = name.clone();
         log::info!("control: cancelling operation {}", args.id);
         // While its record runs, its start does: the start's end ends the record.
         if let Some(start) = self.start_of(&args.id).map(|s| s.id) {
@@ -1622,6 +1652,9 @@ impl AppState {
     fn operation_answer<'a>(&'a self, operation: &'a Operation) -> OperationAnswer<'a> {
         let kind = match &operation.kind {
             Kind::Exec(exec) => KindAnswer::Exec(exec.answer()),
+            Kind::RunPlugin(run) => {
+                KindAnswer::RunPlugin(Box::new(self.run_answer(operation, run)))
+            }
             Kind::Start {
                 name,
                 accelerator,
@@ -1685,6 +1718,8 @@ impl AppState {
                         .start_of(&operation.id)
                         .is_some_and(|s| self.is_cancelling_start(s.id)),
                     Kind::Exec(exec) => exec.cancelling(),
+                    // The app runs one plugin at a time, so the one that runs is this one.
+                    Kind::RunPlugin(_) => self.is_cancelling_run(),
                     _ => false,
                 },
             kind,
