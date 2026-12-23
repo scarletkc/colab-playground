@@ -245,8 +245,9 @@ runtime.
   and left the kernel waiting; since 0.8.1 it reports the failure via
   `_report_propagation_failure` and still sends an empty `colab_reply` (without
   `error`), which `drive.mount` treats as an answered consent unless intercepted.
-- The whole call is limited to 600 s, and it exits **0** even when the mount
-  failed (the traceback goes to stderr). Success prints "Mounted at
+- The whole call is limited to 600 s, and up to 0.8.1 it exits **0** even when
+  the mount failed (the traceback goes to stderr); google-colab-cli #343, merged
+  after that release, makes it exit 1. Success prints "Mounted at
   /content/drive".
 - DriveFS mounts on the mount point itself (`fuse.drive` in the mount table); the
   user's files are in `MyDrive` under it (Colab's check for an existing mount

@@ -1549,6 +1549,39 @@ fn a_consent_colab_did_not_get_is_asked_for_again_without_keeping_the_kernel_wai
 }
 
 #[test]
+fn a_consent_that_comes_too_late_for_the_mount_is_used_by_a_second_try() {
+    // The CLI exits 0 when the mount failed in the kernel up to 0.8.1, and 1 after it.
+    for error_exits in [false, true] {
+        for late in [1, 2] {
+            let f = fixture();
+            f.adopt_alice();
+            f.install_drive_plugin();
+            f.knob("drive_error_exits", json!(error_exits));
+            f.knob("drive_late", json!(late));
+            let (result, events) =
+                run_answering(&f, f.drive_run(true, None), &nc(), |_, account, s| {
+                    f.knob("drive_consent", json!(true));
+                    f.b.confirm_drive_access(account, s).unwrap();
+                });
+            use DriveStep::Connecting;
+            let mut steps = vec![Connecting, consent_page(), Connecting, Connecting];
+            if late == 1 {
+                let out = result.unwrap();
+                assert_eq!(f.drive_answers(&out.session), json!(["late", "ok"]));
+                steps.push(connected());
+            } else {
+                // A second try that fails as well ends it, with what the CLI said.
+                let e = result.unwrap_err();
+                assert!(e.is(ErrorKind::DriveNotConnected), "{e:?}");
+                assert!(format!("{e:?}").contains("mount failed"), "{e:?}");
+                assert_eq!(f.drivemounts().len(), 2);
+            }
+            assert_eq!(drive_steps(&events), steps, "exits: {error_exits}");
+        }
+    }
+}
+
+#[test]
 fn a_run_stopped_once_colab_has_the_consent_leaves_drive_on_record() {
     let f = fixture();
     f.adopt_alice();
