@@ -6,6 +6,7 @@ pub mod duration_field;
 pub mod error_view;
 pub mod metrics;
 pub mod overlays;
+pub mod page;
 pub mod pages;
 pub mod parts;
 pub mod progress;

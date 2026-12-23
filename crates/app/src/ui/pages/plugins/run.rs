@@ -15,7 +15,7 @@ use ely_gpui_component::{
     data_display::{Badge, Tone},
     feedback::InlineMessage,
     forms::Switch,
-    layout::{Card, CardHeader, Page, ScrollArea, Well},
+    layout::{Card, CardHeader, ScrollArea, Well},
     motion::ProgressBar,
     primitives::{IconName, Severity},
     terminal::AnsiText,
@@ -32,6 +32,7 @@ use crate::{
     state::{AppState, DriveProgress, Load, Op, PluginRun, RunPhase},
     ui::{
         error_view, metrics,
+        page::Page,
         parts::{action_btn, cancel_work_button, col, row, step_icon, step_spinner, wrap_row},
         progress, tagged,
     },

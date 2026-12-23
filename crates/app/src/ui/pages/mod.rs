@@ -12,7 +12,6 @@ use colab_playground_core::{cli::MIN_CLI_VERSION, updater::SelfUpdate};
 use ely_gpui_component::{
     buttons::{Button, ButtonVariant},
     feedback::Alert,
-    layout::Page,
     primitives::Severity,
     theme::{ActiveTheme, ContainerSize, ControlSize},
 };
@@ -24,7 +23,7 @@ use crate::{
     i18n::{keys, tr, tr_args},
     route::Route,
     state::{AppState, InstallPhase, Op},
-    ui::{Inputs, error_view, overlays::unsupported_reason, tagged},
+    ui::{Inputs, error_view, overlays::unsupported_reason, page::Page, tagged},
 };
 
 pub fn render(

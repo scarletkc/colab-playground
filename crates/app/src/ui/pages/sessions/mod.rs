@@ -8,7 +8,7 @@ use colab_playground_core::backend::Runtime;
 use ely_gpui_component::{
     buttons::{ButtonVariant, IconButton},
     feedback::{EmptyState, InlineMessage},
-    layout::{Card, CardHeader, Page},
+    layout::{Card, CardHeader},
     primitives::{IconName, Severity},
     theme::{ActiveTheme, TextSize},
     typography::Caption,
@@ -22,6 +22,7 @@ use crate::{
     state::{AppState, EndReason, Load, Op, Overlay, ProvisionPhase, Start},
     ui::{
         error_view,
+        page::Page,
         parts::{
             action_btn, busy_line, cancel_work_button, col, field_label, figure, on_state, row,
             step_icon,
@@ -219,6 +220,7 @@ fn groups(
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_baseline()
                         .gap_2()
                         .child(figure(heading, TextSize::Base, cx))
