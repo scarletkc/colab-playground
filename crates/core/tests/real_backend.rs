@@ -4107,6 +4107,18 @@ fn an_upload_is_not_called_failed_when_only_its_last_answer_got_lost() {
         assert_eq!(std::fs::read(there).unwrap(), b"new");
     }
 
+    // A file that only has the size of the upload is not taken for it.
+    f.knob("place_answers_lost", json!(1));
+    f.knob("place_written_over", json!(true));
+    let up = file_to(&file, "/content/theirs.csv");
+    let error = copy(&f, &target, &up).0.unwrap_err();
+    assert!(error.is(ErrorKind::TransferFailed), "{error:?}");
+    assert_eq!(
+        std::fs::read(vm.join("content/theirs.csv")).unwrap(),
+        b"???"
+    );
+    f.knob("place_written_over", json!(false));
+
     // Whatever ends the attempts, the first of them may have done it.
     for (name, runtime_ends, kind) in [
         ("lost.csv", false, ErrorKind::ConnectionLost),

@@ -68,6 +68,7 @@ DEFAULT_KNOBS = {
     "transfer_hold": False,           # `upload` and `download` wait while set
     "place_answers_lost": 0,          # calls that put an upload in its place, and lose the connection then
     "place_ends_runtime": False,      # ...as the runtime ends
+    "place_written_over": False,      # ...and something else writes as many bytes over the file
     "keyring_during_refresh": None,   # {"<service>\u0000<user>": value or null}, applied by the next token refresh
 }
 RATES = {"NONE": 0.08, "T4": 1.76, "L4": 4.82, "G4": 8.2, "A100": 11.77, "H100": 18.3, "V5E1": 3.9, "V6E1": 6.4}
