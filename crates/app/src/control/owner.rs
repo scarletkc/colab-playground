@@ -14,7 +14,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use colab_playground_core::{backend::BackendKind as Flavor, paths::write_atomic};
+use colab_playground_core::{
+    backend::BackendKind as Flavor, paths::write_atomic, transfer::Looked,
+};
 use futures::{
     StreamExt,
     channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
@@ -74,6 +76,8 @@ pub struct Service {
 
 struct Job {
     command: Command,
+    /// [`Command::look`], done on the listener's thread.
+    looked: Option<colab_playground_core::Result<Looked>>,
     reply: mpsc::Sender<Response>,
     claim: Arc<AtomicU8>,
     /// The connection the answer goes to, which tells whether its client still waits.
@@ -232,6 +236,7 @@ fn forward(
     let (reply, answer) = mpsc::channel();
     let claim = Arc::new(AtomicU8::new(PENDING));
     let job = Job {
+        looked: command.look(),
         command,
         reply,
         claim: claim.clone(),
@@ -458,7 +463,7 @@ pub fn serve(service: Service, state: Entity<AppState>, cx: &mut App) {
                 continue;
             }
             let response = cx.update(|cx| match state.upgrade() {
-                Some(state) => answer(job.command, &state, cx),
+                Some(state) => answer(job.command, job.looked, &state, cx),
                 None => Response::failure(None, Code::Quitting, None),
             });
             // The listener is gone only when the app is on its way out.
@@ -475,8 +480,14 @@ pub fn mark_quitting(quitting: bool, cx: &App) {
     }
 }
 
-/// The answer to `command` from what the app shows now, after doing what it asks.
-pub fn answer(command: Command, state: &Entity<AppState>, cx: &mut App) -> Response {
+/// The answer to `command` from what the app shows now, after doing what it asks. `looked` is
+/// what [`Command::look`] found.
+pub fn answer(
+    command: Command,
+    looked: Option<colab_playground_core::Result<Looked>>,
+    state: &Entity<AppState>,
+    cx: &mut App,
+) -> Response {
     let flavor = state.read(cx).flavor();
     let quitting = cx
         .try_global::<Quitting>()
@@ -488,7 +499,7 @@ pub fn answer(command: Command, state: &Entity<AppState>, cx: &mut App) -> Respo
         crate::app::show_main_window(cx);
         return Response::success(flavor, serde_json::json!({}));
     }
-    state.update(cx, |state, cx| state.control_answer(command, cx))
+    state.update(cx, |state, cx| state.control_answer(command, looked, cx))
 }
 
 #[cfg(test)]
@@ -747,6 +758,7 @@ mod tests {
         let (reply, answer) = mpsc::channel();
         let job = Job {
             command: start(),
+            looked: None,
             reply,
             claim: Arc::new(AtomicU8::new(PENDING)),
             client: None,
@@ -771,6 +783,7 @@ mod tests {
         let server = Arc::new(server);
         let job = || Job {
             command: Command::Start(crate::control::StartArgs::default()),
+            looked: None,
             reply: mpsc::channel().0,
             claim: Arc::new(AtomicU8::new(PENDING)),
             client: Some(server.clone()),

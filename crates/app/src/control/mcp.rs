@@ -10,7 +10,9 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     ffi::OsString,
+    fs,
     io::{self, BufRead, Write},
+    path::{PathBuf, is_separator},
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     thread,
     time::Duration,
@@ -21,7 +23,7 @@ use serde_json::{Map, Number, Value, json};
 
 use super::{
     CancelArgs, CloseForwardArgs, Code, Command, ExecArgs, ForwardArgs, OperationArgs, RefreshArgs,
-    Response, RunPluginArgs, RuntimeArgs, StartArgs, SwitchAccountArgs,
+    Response, RunPluginArgs, RuntimeArgs, StartArgs, SwitchAccountArgs, TransferArgs,
     ctl::{self, CtlError, FAILED, MISUSED},
     kind_name, state_dir,
 };
@@ -83,35 +85,115 @@ pub fn usage() -> String {
         "[--real]"
     };
     format!(
-        "usage: colab-playground mcp {backends}
+        "usage: colab-playground mcp {backends} [--files <folder>]
 Serves the commands of ctl as the tools of an MCP server on standard input and output, for an
 MCP client to start. Each tool asks the running Colab Playground, which must allow control from
-the command line (Settings); the tools that take yes need it to allow changes too."
+the command line (Settings); the tools that take yes need it to allow changes too.
+upload_file and download_file read and write only the files in <folder>, and none without it."
     )
 }
 
-/// Checks `mcp`'s arguments, the backend flags alone, before anything is read: `Ok(None)` asks
-/// for the usage. The backend is chosen as `ctl` chooses it.
+/// A checked `mcp` command line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct McpArgs {
+    pub flavor: Flavor,
+    /// The folder whose files the tools may copy and replace.
+    pub files: Option<String>,
+}
+
+/// Checks `mcp`'s arguments before anything is read: `Ok(None)` asks for the usage. The backend
+/// is chosen as `ctl` chooses it.
 pub fn parse_args<S: AsRef<str>>(
     args: &[S],
     env: Option<&str>,
     build: Build,
-) -> Result<Option<Flavor>, CtlError> {
+) -> Result<Option<McpArgs>, CtlError> {
     let mut backends = Vec::new();
+    let mut files = None;
     let mut help = false;
-    for arg in args.iter().map(AsRef::as_ref) {
-        match arg {
-            "--mock" | "--real" => backends.push(arg),
-            "--help" | "-h" => help = true,
+    let mut rest = args.iter().map(AsRef::as_ref);
+    while let Some(arg) = rest.next() {
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, value)) => (flag, Some(value)),
+            None => (arg, None),
+        };
+        match (flag, inline) {
+            ("--mock" | "--real", None) => backends.push(arg),
+            ("--help" | "-h", None) => help = true,
+            ("--files", _) => {
+                let folder = ctl::value_of("--files", inline, &mut rest)?;
+                ctl::check_path("--files", folder)?;
+                files = Some(folder.to_owned());
+            }
             _ => return Err(CtlError::UnknownArgument(arg.to_owned())),
         }
     }
     if help {
         return Ok(None);
     }
-    resolve_flavor(&backends, env, build)
-        .map(Some)
-        .map_err(CtlError::Backend)
+    let flavor = resolve_flavor(&backends, env, build).map_err(CtlError::Backend)?;
+    Ok(Some(McpArgs { flavor, files }))
+}
+
+/// The folder whose files the tools may copy and replace. A model can be talked into a call by
+/// what it reads, so unlike `ctl`, which runs as whoever types it, the server keeps to what the
+/// user named when they set it up.
+struct Files {
+    /// As the user named it, which is how the app and its answers show it.
+    folder: PathBuf,
+    /// With every link in it resolved.
+    real: PathBuf,
+}
+
+impl Files {
+    fn new(given: &str) -> Result<Files, CtlError> {
+        let open = || {
+            let folder = std::path::absolute(given)?;
+            let real = fs::canonicalize(&folder)?;
+            if !real.is_dir() {
+                return Err(io::ErrorKind::NotADirectory.into());
+            }
+            Ok(Files { folder, real })
+        };
+        open().map_err(|error: io::Error| CtlError::UnusablePath {
+            path: given.to_owned(),
+            reason: error.to_string(),
+        })
+    }
+
+    /// The path that `given` names, relative to the folder or absolute, or why it is refused:
+    /// neither `..` nor a link leads out of the folder.
+    fn place(&self, given: &str) -> Result<String, String> {
+        let folder = self.folder.display();
+        let outside = || {
+            format!(
+                "{given:?} is not in {folder}, the folder whose files this MCP server may copy \
+                 (its --files)"
+            )
+        };
+        let path = self.folder.join(given);
+        // Before the path is looked at: looking at one on another computer signs in there.
+        if !path.starts_with(&self.folder) {
+            return Err(outside());
+        }
+        let real = match fs::canonicalize(&path) {
+            Ok(real) => real,
+            // A file still to be written, in a folder that is there.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => path
+                .parent()
+                .zip(path.file_name())
+                .filter(|_| !given.ends_with(is_separator))
+                .and_then(|(parent, name)| Some(fs::canonicalize(parent).ok()?.join(name)))
+                .ok_or_else(|| format!("nothing is at {given:?} in {folder}"))?,
+            Err(error) => return Err(format!("{given:?} in {folder}: {error}")),
+        };
+        let inside = real.strip_prefix(&self.real).map_err(|_| outside())?;
+        self.folder
+            .join(inside)
+            .into_os_string()
+            .into_string()
+            .map_err(|_| format!("the path of {given:?} is not valid Unicode"))
+    }
 }
 
 /// Runs `mcp` with `args` (after `mcp`) until the client closes standard input, and returns the
@@ -122,8 +204,15 @@ pub fn run<S: AsRef<str>>(
     backend_env: Option<&str>,
     config_override: Option<OsString>,
 ) -> i32 {
-    let flavor = match parse_args(args, backend_env, Build::CURRENT) {
-        Ok(Some(flavor)) => flavor,
+    let parsed = parse_args(args, backend_env, Build::CURRENT).and_then(|parsed| {
+        let Some(McpArgs { flavor, files }) = parsed else {
+            return Ok(None);
+        };
+        let files = files.as_deref().map(Files::new).transpose()?;
+        Ok(Some((flavor, files)))
+    });
+    let (flavor, files) = match parsed {
+        Ok(Some(parsed)) => parsed,
         Ok(None) => {
             // A reader that closed the pipe early has what it wanted.
             let _ = writeln!(io::stdout().lock(), "{}", usage());
@@ -140,6 +229,7 @@ pub fn run<S: AsRef<str>>(
     };
     let dir = state_dir(flavor, config_override);
     let mut server = Server {
+        files,
         ask: |command: &Command, wait| ctl::ask(dir.as_deref(), flavor, command, wait),
     };
     log::info!("mcp: serving the app on the {} backend", kind_name(flavor));
@@ -307,6 +397,8 @@ fn cancelled(message: &Value) -> Vec<&Value> {
 /// Answers one client. `ask` sends a command to the app, follows its operation for the given
 /// time, and returns what `ctl` prints.
 struct Server<A> {
+    /// `None`: the tools copy no files.
+    files: Option<Files>,
     ask: A,
 }
 
@@ -440,14 +532,15 @@ where
         log::debug!("mcp: called {name}");
         // A wrong argument is the tool's answer, not a protocol error, so the model sees it and
         // can try again; nothing reaches the app.
+        let refused = |code, message| {
+            serde_json::to_value(Response::failure(None, code, Some(message))).unwrap_or_default()
+        };
         let answer = match tool.call(given) {
-            Ok(Call { command, wait }) => (self.ask)(&command, wait),
-            Err(message) => serde_json::to_value(Response::failure(
-                None,
-                Code::InvalidArguments,
-                Some(message),
-            ))
-            .unwrap_or_default(),
+            Ok(Call { mut command, wait }) => match command.place_local(|path| self.place(path)) {
+                Ok(()) => (self.ask)(&command, wait),
+                Err(message) => refused(Code::FileNotAllowed, message),
+            },
+            Err(message) => refused(Code::InvalidArguments, message),
         };
         let failed = answer.get("ok") != Some(&Value::Bool(true));
         Ok(json!({
@@ -455,6 +548,18 @@ where
             "structuredContent": answer,
             "isError": failed,
         }))
+    }
+
+    fn place(&self, path: &str) -> Result<String, String> {
+        match &self.files {
+            Some(files) => files.place(path),
+            None => Err(
+                "this MCP server copies no files: it was started without --files. The user adds \
+                 --files and a folder after mcp where the server is set up, and the tools then \
+                 read and write files in that folder only"
+                    .to_owned(),
+            ),
+        }
     }
 }
 
@@ -598,8 +703,9 @@ enum Effect {
     /// With `yes`, adds something: a runtime, time before an auto-stop, a forward, an auto-stop
     /// where there was none.
     Adds,
-    /// With `yes`, can end something: a runtime and what is on it, a forward, a start; a refresh
-    /// through its cost-guard round, a switch through the forwards it closes.
+    /// With `yes`, can end something: a runtime and what is on it, a forward, a start, a file
+    /// that a copy replaces; a refresh through its cost-guard round, a switch through the forwards
+    /// it closes.
     Ends,
     /// With `yes`, runs code or a plugin's scripts, which can change or delete anything on their
     /// runtime.
@@ -630,13 +736,16 @@ enum Kind {
     Language,
     /// A plugin's inputs, by id.
     Inputs,
-    Yes,
+    /// A path, on this computer or on the runtime.
+    Path,
+    /// `true` or `false`, which it is when left out.
+    Flag,
 }
 
 impl Kind {
     fn rule(self) -> Option<String> {
         match self {
-            Kind::Text | Kind::Yes => None,
+            Kind::Text | Kind::Path | Kind::Flag => None,
             Kind::Hardware => Some(ctl::hardware_rule()),
             Kind::Name => Some(ctl::NAME_RULE.to_owned()),
             Kind::Port => Some(ctl::PORT_RULE.to_owned()),
@@ -654,7 +763,7 @@ impl Kind {
         match self {
             Kind::RuntimePort => Some(FORWARD_START_PORT.into()),
             Kind::Language => Some(CodeLanguage::default().as_str().into()),
-            Kind::Yes => Some(false.into()),
+            Kind::Flag => Some(false.into()),
             _ => None,
         }
     }
@@ -753,7 +862,9 @@ impl Tool {
 impl Param {
     fn schema(&self) -> Value {
         let mut schema = match self.kind {
-            Kind::Text | Kind::Name | Kind::HealthPath | Kind::Code => json!({ "type": "string" }),
+            Kind::Text | Kind::Name | Kind::HealthPath | Kind::Code | Kind::Path => {
+                json!({ "type": "string" })
+            }
             Kind::Hardware => json!({
                 "type": "string",
                 "enum": ctl::hardware_labels().collect::<Vec<_>>(),
@@ -770,7 +881,7 @@ impl Param {
                 "type": "object",
                 "additionalProperties": { "type": ["string", "number", "boolean"] },
             }),
-            Kind::Yes => json!({ "type": "boolean" }),
+            Kind::Flag => json!({ "type": "boolean" }),
         };
         if let Some(default) = self.kind.default() {
             schema["default"] = default;
@@ -861,12 +972,16 @@ impl Arguments {
             .collect()
     }
 
-    /// Only `true` and `false`: nothing else counts as a yes.
     fn yes(&mut self) -> Result<bool, String> {
-        match self.take("yes") {
+        self.flag("yes")
+    }
+
+    /// Only `true` and `false`: nothing else counts as a yes.
+    fn flag(&mut self, name: &'static str) -> Result<bool, String> {
+        match self.take(name) {
             None => Ok(false),
-            Some(Value::Bool(yes)) => Ok(yes),
-            Some(other) => Err(format!("yes {other} is not true or false")),
+            Some(Value::Bool(on)) => Ok(on),
+            Some(other) => Err(format!("{name} {other} is not true or false")),
         }
     }
 
@@ -878,6 +993,24 @@ impl Arguments {
         Ok(RuntimeArgs {
             runtime: self.required_text("runtime")?,
             account: self.text("account")?,
+            yes: self.yes()?,
+        })
+    }
+
+    fn transfer_args(&mut self) -> Result<TransferArgs, String> {
+        let runtime = self.required_text("runtime")?;
+        let file = self.required_text("file")?;
+        ctl::check_path("file", &file).map_err(shown)?;
+        let to = self.text("to")?;
+        if let Some(to) = &to {
+            ctl::check_path("to", to).map_err(shown)?;
+        }
+        Ok(TransferArgs {
+            runtime,
+            account: self.text("account")?,
+            file,
+            to,
+            overwrite: self.flag("overwrite")?,
             yes: self.yes()?,
         })
     }
@@ -935,13 +1068,19 @@ const fn optional(
     }
 }
 
-const YES_PARAM: Param = optional("yes", Kind::Yes, YES, None);
+const YES_PARAM: Param = optional("yes", Kind::Flag, YES, None);
 const RUNTIME_PARAM: Param = required("runtime", Kind::Text, RUNTIME);
 const ACCOUNT_PARAM: Param = optional("account", Kind::Text, ACCOUNT, Some(ACCOUNT_LEFT_OUT));
 const ID_PARAM: Param = required("id", Kind::Text, OPERATION_ID);
+const OVERWRITE_PARAM: Param = optional(
+    "overwrite",
+    Kind::Flag,
+    "true to replace a file that is there already, false to refuse",
+    None,
+);
 
 /// The tools, one for each command `ctl` offers, in the order its usage lists them.
-const TOOLS: [Tool; 17] = [
+const TOOLS: [Tool; 19] = [
     Tool {
         name: "get_status",
         title: "Status",
@@ -1158,7 +1297,8 @@ operation that ends once list_runtimes and get_usage show what it found.",
         title: "Switch account",
         description: "Makes a saved account the active one, as the app's switch does. It closes \
 the active account's port forwards; that account's runtimes keep running and billing, and code \
-that run_code runs there keeps running but is no longer followed. Refused while a plugin runs. \
+that run_code runs there keeps running but is no longer followed, and a file being copied to or \
+from it fails. Refused while a plugin runs. \
 Without yes: true it switches nothing and answers with a preview of what closes and what keeps \
 running.",
         effect: Effect::Ends,
@@ -1183,8 +1323,8 @@ running.",
         title: "Follow an operation",
         description: "How a change begun by another tool is going: running, succeeded, failed \
 or cancelled, with a start's progress, the outcome of a start, an extension or a new auto-stop, \
-the output and exit code of code that run_code runs, and the stage, the log and the local URLs \
-of a plugin that run_plugin runs. With wait, it first waits up to that many seconds for the \
+the output and exit code of code that run_code runs, the stage, the log and the local URLs of a \
+plugin that run_plugin runs, and how much of a file is copied. With wait, it first waits up to that many seconds for the \
 operation to end; still running after the wait is not a failure.",
         effect: Effect::Reads,
         params: &[
@@ -1218,10 +1358,10 @@ operation to end; still running after the wait is not a failure.",
     },
     Tool {
         name: "cancel_operation",
-        title: "Cancel a start, code or a plugin",
+        title: "Cancel a start, code, a plugin or a file's copy",
         description: "Cancels a runtime start that is still under way and gives back anything \
-it got, stops code that run_code runs, or stops a plugin that run_plugin runs, with the runtime \
-started for it. Only these can be cancelled; a forward that is still coming up ends when \
+it got, stops code that run_code runs, stops a plugin that run_plugin runs, with the runtime \
+started for it, or stops copying a file, which leaves nothing at its destination. Only these can be cancelled; a forward that is still coming up ends when \
 close_forward closes it. Without yes: true it cancels nothing and answers with a preview. With \
 yes: true it answers at once; follow it with get_operation: a start or a plugin ends cancelled \
 once no runtime it got is left billing, or failed with orphan_suspected if one could not be given \
@@ -1357,6 +1497,69 @@ needed here",
             Ok(Command::RunPlugin(args).into())
         },
     },
+    Tool {
+        name: "upload_file",
+        title: "Copy a file to a runtime",
+        description: "Copies one file of this computer to a runtime of the active account. Only \
+files in the folder that the user gave this MCP server with --files can be copied; without one \
+the answer is file_not_allowed. A folder is copied as an archive, which run_code unpacks. A file \
+that is there already is refused unless overwrite is true, and replaced only once the new one is \
+whole. Without yes: true it copies nothing and answers with a preview, which does not look at \
+the runtime. With yes: true it answers at once with an operation: get_operation shows how much is \
+copied and, at the end, where the file is and its SHA-256; cancel_operation stops it.",
+        effect: Effect::Ends,
+        params: &[
+            RUNTIME_PARAM,
+            required(
+                "file",
+                Kind::Path,
+                "The file on this computer: a path in the folder given with --files, relative to \
+it or absolute",
+            ),
+            optional(
+                "to",
+                Kind::Path,
+                "Where it goes on the runtime: a folder that is there, or the path of the file to \
+write. A path that does not start with / starts at /content",
+                Some("/content, under the file's own name"),
+            ),
+            OVERWRITE_PARAM,
+            ACCOUNT_PARAM,
+            YES_PARAM,
+        ],
+        build: |arguments| Ok(Command::Upload(arguments.transfer_args()?).into()),
+    },
+    Tool {
+        name: "download_file",
+        title: "Copy a file from a runtime",
+        description: "Copies one file of a runtime of the active account to this computer, into \
+the folder that the user gave this MCP server with --files; without one the answer is \
+file_not_allowed. A folder is copied as an archive, which run_code packs first. A file that is \
+there already is refused unless overwrite is true, and replaced only once the new one is whole. \
+Without yes: true it copies nothing and answers with a preview, which does not look at the \
+runtime. With yes: true it answers at once with an operation: get_operation shows how much is \
+copied and, at the end, where the file is and its SHA-256; cancel_operation stops it.",
+        effect: Effect::Ends,
+        params: &[
+            RUNTIME_PARAM,
+            required(
+                "file",
+                Kind::Path,
+                "The file on the runtime. A path that does not start with / starts at /content",
+            ),
+            optional(
+                "to",
+                Kind::Path,
+                "Where it goes on this computer, in the folder given with --files: a folder that \
+is there, or the path of the file to write, relative to that folder or absolute",
+                Some("that folder, under the file's own name"),
+            ),
+            OVERWRITE_PARAM,
+            ACCOUNT_PARAM,
+            YES_PARAM,
+        ],
+        build: |arguments| Ok(Command::Download(arguments.transfer_args()?).into()),
+    },
 ];
 
 #[cfg(test)]
@@ -1377,15 +1580,15 @@ mod tests {
     use serde_json::{Map, Value, json};
 
     use super::{
-        Call, Command, Effect, FORWARD_START_PORT, Kind, LEGACY_VERSIONS, MAX_WAIT,
-        MODERN_VERSIONS, Server, TOOLS, Tool, parse_args, serve,
+        Call, Command, Effect, FORWARD_START_PORT, Files, Kind, LEGACY_VERSIONS, MAX_WAIT,
+        MODERN_VERSIONS, McpArgs, Server, TOOLS, Tool, parse_args, serve,
     };
     use crate::{
         backend::{BackendError, Build},
         control::{
             CancelArgs, CloseForwardArgs, CtlError, ExecArgs, ExtendArgs, ForwardArgs,
             MAX_CODE_BYTES, OperationArgs, RefreshArgs, Response, RunPluginArgs, SetAutoStopArgs,
-            StartArgs, StopArgs, SwitchAccountArgs, ctl, listen,
+            StartArgs, StopArgs, SwitchAccountArgs, TransferArgs, ctl, listen,
         },
     };
 
@@ -1411,6 +1614,7 @@ mod tests {
         let asked = Asked::default();
         let seen = asked.clone();
         let server = Server {
+            files: None,
             ask: move |command: &Command, wait| {
                 seen.borrow_mut().push((command.clone(), wait));
                 answer.clone()
@@ -1485,6 +1689,8 @@ mod tests {
             Command::Cancel(_) => "cancel_operation",
             Command::Exec(_) => "run_code",
             Command::RunPlugin(_) => "run_plugin",
+            Command::Upload(_) => "upload_file",
+            Command::Download(_) => "download_file",
         })
     }
 
@@ -1734,19 +1940,59 @@ mod tests {
                 })
                 .into(),
             ),
+            (
+                "upload_file",
+                json!({
+                    "runtime": "t4-91c2",
+                    "file": "train.csv",
+                    "to": "data/",
+                    "overwrite": true,
+                    "account": "ada@example.com",
+                    "yes": true,
+                }),
+                Command::Upload(TransferArgs {
+                    runtime: "t4-91c2".into(),
+                    account: Some("ada@example.com".into()),
+                    file: "train.csv".into(),
+                    to: Some("data/".into()),
+                    overwrite: true,
+                    yes: true,
+                })
+                .into(),
+            ),
+            (
+                "download_file",
+                json!({ "runtime": "t4-91c2", "file": "/content/model.pt" }),
+                Command::Download(TransferArgs {
+                    runtime: "t4-91c2".into(),
+                    account: None,
+                    file: "/content/model.pt".into(),
+                    to: None,
+                    overwrite: false,
+                    yes: false,
+                })
+                .into(),
+            ),
         ]
     }
 
     #[test]
     fn every_tool_runs_its_command_and_answers_what_ctl_prints() {
+        let folder = tempfile::tempdir().expect("a temp dir");
+        let files = || Files::new(&folder.path().to_string_lossy()).expect("a folder");
         let mut covered = Vec::new();
         let mut commands = Vec::new();
         for (tool, arguments, expected) in calls() {
             let (mut server, asked) = server(ok());
+            server.files = Some(files());
             let answer = call(&mut server, tool, arguments.clone());
+            let mut command = expected.command.clone();
+            command
+                .place_local(|path| files().place(path))
+                .expect("a path in the folder");
             assert_eq!(
                 asked.borrow().as_slice(),
-                [(expected.command.clone(), expected.wait)],
+                [(command, expected.wait)],
                 "{tool} {arguments}"
             );
             assert_eq!(answer["isError"], false, "{answer}");
@@ -1843,8 +2089,8 @@ mod tests {
     /// for a value that no command line gives.
     fn ctl_words(name: &str, value: &Value) -> Option<Vec<String>> {
         match (name, value) {
-            ("yes", Value::Bool(yes)) => {
-                Some(yes.then(|| "--yes".to_owned()).into_iter().collect())
+            ("yes" | "overwrite", Value::Bool(on)) => {
+                Some(on.then(|| format!("--{name}")).into_iter().collect())
             }
             ("language", Value::String(name)) => {
                 let language = CodeLanguage::ALL
@@ -1930,7 +2176,8 @@ mod tests {
                     json!({ "port": [8001] }),
                     json!("port=8001"),
                 ],
-                Kind::Yes => vec![json!(true), json!(false)],
+                Kind::Path => vec![json!("data/in.csv"), json!(""), json!(" "), json!("a\0b")],
+                Kind::Flag => vec![json!(true), json!(false)],
             }
         };
         for (tool, command) in tools_and_commands() {
@@ -2147,6 +2394,16 @@ mod tests {
             ),
             ("cancel_operation", json!({}), "cancel_operation needs id"),
             (
+                "upload_file",
+                json!({ "runtime": "t4-91c2" }),
+                "upload_file needs file",
+            ),
+            (
+                "download_file",
+                json!({ "runtime": "t4-91c2", "file": "a.csv", "overwrite": "yes" }),
+                "overwrite \"yes\" is not true or false",
+            ),
+            (
                 "get_status",
                 json!({ "account": "lin" }),
                 "get_status does not take account",
@@ -2169,6 +2426,78 @@ mod tests {
             let message = content["error"]["message"].as_str().expect("a message");
             assert!(message.contains(says), "{tool} {arguments}: {message}");
         }
+    }
+
+    #[test]
+    fn files_are_copied_only_in_the_folder_the_server_was_given() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let folder = dir.path().join("shared");
+        std::fs::create_dir_all(folder.join("sub")).expect("folders");
+        std::fs::write(folder.join("in.csv"), "a").expect("a file");
+        std::fs::write(dir.path().join("secret"), "s").expect("a file");
+        let shared = folder.to_string_lossy().into_owned();
+        let files = Files::new(&shared).expect("a folder");
+        let there = |path: &str| folder.join(path).to_string_lossy().into_owned();
+        assert_eq!(files.place("in.csv"), Ok(there("in.csv")));
+        assert_eq!(files.place(&there("in.csv")), Ok(there("in.csv")));
+        assert_eq!(files.place("sub/../in.csv"), Ok(there("in.csv")));
+        assert_eq!(
+            files.place("new.csv"),
+            Ok(there("new.csv")),
+            "to be written"
+        );
+        assert_eq!(
+            files.place("sub/new.csv").map(std::path::PathBuf::from),
+            Ok(folder.join("sub").join("new.csv"))
+        );
+        assert_eq!(files.place(""), Ok(there("")), "the folder itself");
+        let outside = dir.path().join("secret").to_string_lossy().into_owned();
+        for path in ["../secret", "sub/../../secret", "..", outside.as_str()] {
+            let refused = files.place(path).expect_err(path);
+            assert!(refused.contains("--files"), "{path}: {refused}");
+        }
+        for path in ["no/new.csv", "no/"] {
+            let refused = files.place(path).expect_err(path);
+            assert!(refused.contains("nothing is at"), "{path}: {refused}");
+        }
+        assert!(Files::new(&there("in.csv")).is_err(), "a file is no folder");
+        assert!(Files::new(&there("no")).is_err());
+
+        let upload = |file: &str| json!({ "runtime": "t4-91c2", "file": file, "yes": true });
+        let refused = |files: Option<Files>, file: &str| {
+            let (mut server, asked) = server(ok());
+            server.files = files;
+            let answer = call(&mut server, "upload_file", upload(file));
+            assert!(asked.borrow().is_empty(), "nothing reaches the app");
+            assert_eq!(answer["isError"], true);
+            answer["structuredContent"]["error"]["code"].clone()
+        };
+        assert_eq!(refused(Some(files), "../secret"), "file_not_allowed");
+        assert_eq!(refused(None, "in.csv"), "file_not_allowed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_does_not_lead_out_of_the_folder() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let folder = dir.path().join("shared");
+        std::fs::create_dir_all(&folder).expect("a folder");
+        std::fs::write(dir.path().join("secret"), "s").expect("a file");
+        std::fs::write(folder.join("in.csv"), "a").expect("a file");
+        symlink(dir.path(), folder.join("up")).expect("a link");
+        symlink(dir.path().join("secret"), folder.join("leak")).expect("a link");
+        symlink(folder.join("in.csv"), folder.join("same")).expect("a link");
+        let files = Files::new(&folder.to_string_lossy()).expect("a folder");
+        for path in ["up/secret", "up/new", "leak"] {
+            assert!(files.place(path).is_err(), "{path}");
+        }
+        assert_eq!(
+            files.place("same"),
+            Ok(folder.join("in.csv").to_string_lossy().into_owned()),
+            "what the link names, so the app follows none"
+        );
     }
 
     #[test]
@@ -2258,12 +2587,15 @@ mod tests {
             ("switch_account", true),
             ("run_code", true),
             ("run_plugin", true),
+            ("upload_file", true),
+            ("download_file", true),
         ] {
             assert_eq!(
                 tool(name)["annotations"]["destructiveHint"],
                 destructive,
                 "{name}: a refresh's cost-guard round can stop a runtime, a switch closes \
-                 forwards, code and plugins can delete anything on their runtime"
+                 forwards, code and plugins can delete anything on their runtime, and a copied \
+                 file can replace one"
             );
         }
         assert_eq!(
@@ -2724,6 +3056,7 @@ mod tests {
         let asked = Asked::default();
         let seen = asked.clone();
         let mut server = Server {
+            files: None,
             ask: move |command: &Command, wait| {
                 seen.borrow_mut().push((command.clone(), wait));
                 if let Some((send, more)) = meanwhile.take() {
@@ -2770,20 +3103,41 @@ mod tests {
     }
 
     #[test]
-    fn only_the_backend_flags_are_taken() {
-        assert_eq!(parse_args(&["--mock"], None, DEBUG), Ok(Some(Flavor::Mock)));
-        assert_eq!(parse_args::<&str>(&[], None, DEBUG), Ok(Some(Flavor::Mock)));
-        assert_eq!(
-            parse_args::<&str>(&[], None, DOWNLOAD),
-            Ok(Some(Flavor::Real))
-        );
+    fn only_the_backend_flags_and_a_folder_are_taken() {
+        let on = |flavor| {
+            Ok(Some(McpArgs {
+                flavor,
+                files: None,
+            }))
+        };
+        assert_eq!(parse_args(&["--mock"], None, DEBUG), on(Flavor::Mock));
+        assert_eq!(parse_args::<&str>(&[], None, DEBUG), on(Flavor::Mock));
+        assert_eq!(parse_args::<&str>(&[], None, DOWNLOAD), on(Flavor::Real));
         assert_eq!(
             parse_args::<&str>(&[], Some("real"), DEBUG),
-            Ok(Some(Flavor::Real))
+            on(Flavor::Real)
         );
         assert_eq!(
             parse_args(&["--real"], Some("mock"), DEBUG),
-            Ok(Some(Flavor::Real))
+            on(Flavor::Real)
+        );
+        for args in [&["--files", "/data"][..], &["--files=/data"]] {
+            assert_eq!(
+                parse_args(args, None, DEBUG),
+                Ok(Some(McpArgs {
+                    flavor: Flavor::Mock,
+                    files: Some("/data".into()),
+                }))
+            );
+        }
+        assert_eq!(
+            parse_args(&["--files", "--mock"], None, DEBUG),
+            Err(CtlError::MissingValue("--files"))
+        );
+        assert!(parse_args(&["--files="], None, DEBUG).is_err());
+        assert_eq!(
+            parse_args(&["--mock="], None, DEBUG),
+            Err(CtlError::UnknownArgument("--mock=".into()))
         );
         assert_eq!(parse_args(&["--help"], None, DOWNLOAD), Ok(None));
         assert_eq!(
@@ -2818,6 +3172,7 @@ mod tests {
         })
         .expect("listens");
         let mut server = Server {
+            files: None,
             ask: |command: &Command, wait| ctl::ask(Some(dir.path()), Flavor::Mock, command, wait),
         };
         let status = call(&mut server, "get_status", json!({}));
@@ -2851,6 +3206,7 @@ mod tests {
     fn with_no_app_a_tool_says_it_is_not_running() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let mut server = Server {
+            files: None,
             ask: |command: &Command, wait| ctl::ask(Some(dir.path()), Flavor::Mock, command, wait),
         };
         let answer = call(&mut server, "list_accounts", json!({}));

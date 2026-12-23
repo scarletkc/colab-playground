@@ -29,7 +29,12 @@ use std::{
 
 use colab_playground_core::backend::CodeLanguage;
 use colab_playground_core::{
-    backend::BackendKind as Flavor, paths::default_local_data_dir, sessions::Accelerator,
+    Error,
+    backend::BackendKind as Flavor,
+    paths::default_local_data_dir,
+    sessions::Accelerator,
+    transfer::{Direction, FileTransfer, Looked, remote_path},
+    vm::CODE_WORKDIR,
 };
 use serde::{Deserialize, Serialize};
 
@@ -87,6 +92,8 @@ pub enum Command {
     Cancel(CancelArgs),
     Exec(ExecArgs),
     RunPlugin(RunPluginArgs),
+    Upload(TransferArgs),
+    Download(TransferArgs),
 }
 
 impl Command {
@@ -119,7 +126,35 @@ impl Command {
             Command::Cancel(_) => "cancel",
             Command::Exec(_) => "exec",
             Command::RunPlugin(_) => "run-plugin",
+            Command::Upload(_) => "upload",
+            Command::Download(_) => "download",
         }
+    }
+
+    /// What is on this computer for a command that copies a file, or why it cannot be copied;
+    /// `None` for any other command. Asked before the window is: a disk that sleeps or a share
+    /// that is gone takes long to answer, and the window would stand still with it.
+    pub fn look(&self) -> Option<colab_playground_core::Result<Looked>> {
+        let (direction, args) = match self {
+            Command::Upload(args) => (Direction::Upload, args),
+            Command::Download(args) => (Direction::Download, args),
+            _ => return None,
+        };
+        Some(args.transfer(direction).and_then(FileTransfer::look))
+    }
+
+    /// Puts the path on this computer that the command names through `place`, which gets an empty
+    /// one where a download names none. The app cannot do this: it does not know which folder
+    /// whoever asks means.
+    fn place_local<E>(&mut self, place: impl FnOnce(&str) -> Result<String, E>) -> Result<(), E> {
+        match self {
+            Command::Upload(args) => args.file = place(&args.file)?,
+            Command::Download(args) => {
+                args.to = Some(place(args.to.as_deref().unwrap_or_default())?);
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     /// Whether the command can change something, so it needs the user's second permission.
@@ -139,6 +174,8 @@ impl Command {
                 | Command::Cancel(_)
                 | Command::Exec(_)
                 | Command::RunPlugin(_)
+                | Command::Upload(_)
+                | Command::Download(_)
         )
     }
 }
@@ -299,6 +336,51 @@ pub struct RunPluginArgs {
     pub yes: bool,
 }
 
+/// Copies one file between this computer and a runtime of the active account.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransferArgs {
+    /// A session name, a name in the Colab CLI or an endpoint, as `sessions` lists them.
+    pub runtime: String,
+    /// An account's email or id, for a name that more than one account has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// The file to copy. A path on this computer is absolute, as the app runs in another folder
+    /// than whoever asks; one on the runtime may be relative to Colab's folder.
+    pub file: String,
+    /// Where it goes: a file, or a folder that is there. `None`: Colab's folder, for an upload; a
+    /// download needs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// Replace a file that is there already.
+    #[serde(default)]
+    pub overwrite: bool,
+    #[serde(default)]
+    pub yes: bool,
+}
+
+impl TransferArgs {
+    fn transfer(&self, direction: Direction) -> colab_playground_core::Result<FileTransfer> {
+        let (local, remote) = match direction {
+            Direction::Upload => (
+                Some(self.file.as_str()),
+                self.to.as_deref().unwrap_or(CODE_WORKDIR),
+            ),
+            Direction::Download => (self.to.as_deref(), self.file.as_str()),
+        };
+        let local = local
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .ok_or_else(|| Error::invalid("local", "the path on this computer is not absolute"))?;
+        Ok(FileTransfer {
+            direction,
+            local,
+            remote: remote_path(remote)?,
+            overwrite: self.overwrite,
+        })
+    }
+}
+
 /// The value of a plugin's secret input. Never printed, logged or put on a command line.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -348,6 +430,8 @@ pub enum Code {
     Unauthorized,
     /// The request was not one the owner understands.
     InvalidRequest,
+    /// `mcp` was given no folder for the files its tools copy, or the file is outside it.
+    FileNotAllowed,
     /// The client speaks another protocol version (an update replaced one of the two).
     UnsupportedVersion,
     /// The owner runs on the other backend.
@@ -374,8 +458,8 @@ pub enum Code {
     /// More than one listed runtime has that name or endpoint.
     AmbiguousRuntime,
     AlreadyStopping,
-    /// Extending, setting an auto-stop, forwarding and running code or a plugin need the
-    /// runtime's account to be the active one.
+    /// Extending, setting an auto-stop, forwarding, running code or a plugin and copying files
+    /// need the runtime's account to be the active one.
     AccountNotActive,
     /// The runtime has no auto-stop to extend: it was opened elsewhere, or its auto-stop is off.
     NoAutoStop,
@@ -383,8 +467,8 @@ pub enum Code {
     AutoStopChanging,
     /// More time is left before the runtime's auto-stop than an extension adds.
     ExtensionNotDue,
-    /// The runtime has no session name to forward it or run code on it by (such as one opened
-    /// in the browser).
+    /// The runtime has no session name to forward it, run code on it or copy files by (such as
+    /// one opened in the browser).
     UnnamedRuntime,
     /// Another forward of the app listens on that port of this computer, or on the one a
     /// plugin's endpoint would be forwarded to.
@@ -416,7 +500,7 @@ pub enum Code {
     /// is from before the app restarted).
     UnknownOperation,
     OperationEnded,
-    /// Only a start, code that runs or a plugin's run can be cancelled.
+    /// Only a start, code that runs, a plugin's run or a file's copy can be cancelled.
     NotCancellable,
     /// As much code runs as the app follows at once.
     CodeLimitReached,
@@ -428,6 +512,15 @@ pub enum Code {
     InvalidInput,
     /// A plugin runs already, from the window or the command line; the app runs one at a time.
     PluginRunning,
+    /// Nothing is at the path of the file on this computer, or at the folder it goes to. An
+    /// operation fails with the same code when that is so on the runtime, as with the next two.
+    FileNotFound,
+    /// What is at the path is a folder, or something else that is no file.
+    NotAFile,
+    /// A file is at the destination already, and replacing it was not asked for.
+    FileExists,
+    /// As many files are copied as the app copies at once.
+    TransferLimitReached,
 }
 
 /// Where an operation that a command that changes something began stands.

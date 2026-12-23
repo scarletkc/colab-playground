@@ -1630,3 +1630,90 @@ fn code_runs_for_a_while_and_ends_as_the_switch_says() {
             .is(ErrorKind::SessionGone)
     );
 }
+
+#[test]
+fn files_are_copied_to_and_from_a_runtime() {
+    use crate::transfer::{Direction, FileTransfer, TransferOutcome, TransferProgress, sha256};
+    let (m, _) = mock(MockScenario::demo());
+    let target = m
+        .runtimes(&nc())
+        .unwrap()
+        .runtimes
+        .into_iter()
+        .find(|r| r.id.name.as_deref() == Some("t4-91c2"))
+        .unwrap()
+        .id;
+    let dir = tempfile::tempdir().unwrap();
+    let copy = |direction, local: &str, remote: &str, overwrite| {
+        let (events, progress) = mpsc::channel::<TransferProgress>();
+        let file = FileTransfer {
+            direction,
+            local: dir.path().join(local),
+            remote: remote.into(),
+            overwrite,
+        };
+        let result = m.transfer_file(&target, &file, events, &nc());
+        (result, progress.try_iter().collect::<Vec<_>>())
+    };
+    let up = |local, remote, overwrite| copy(Direction::Upload, local, remote, overwrite);
+    let down = |remote, local, overwrite| copy(Direction::Download, local, remote, overwrite);
+
+    std::fs::write(dir.path().join("in.csv"), "a,b\n").unwrap();
+    let (sent, progress) = up("in.csv", "/content", false);
+    let whole = TransferOutcome {
+        remote: "/content/in.csv".into(),
+        bytes: 4,
+        sha256: sha256(b"a,b\n"),
+    };
+    assert_eq!(sent.unwrap(), whole, "into the folder, under its name");
+    assert_eq!(progress.last().unwrap().transferred, 4);
+    let (back, _) = down("/content/in.csv", "out.csv", false);
+    assert_eq!(back.unwrap(), whole);
+    assert_eq!(std::fs::read(dir.path().join("out.csv")).unwrap(), b"a,b\n");
+    let (path, text) = MOCK_SAMPLE_FILE;
+    assert!(down(path, "sample.md", false).0.is_ok());
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("sample.md")).unwrap(),
+        text
+    );
+
+    std::fs::write(dir.path().join("in.csv"), "c\n").unwrap();
+    for (result, kind) in [
+        (
+            up("in.csv", "/content/in.csv", false).0,
+            ErrorKind::FileExists,
+        ),
+        (
+            up("in.csv", "/content/no/in.csv", false).0,
+            ErrorKind::FileNotFound,
+        ),
+        (up("none.csv", "/content", false).0, ErrorKind::FileNotFound),
+        (
+            down("/content/in.csv", "out.csv", false).0,
+            ErrorKind::FileExists,
+        ),
+        (
+            down("/content/none", "new", false).0,
+            ErrorKind::FileNotFound,
+        ),
+        (down("/content", "new", false).0, ErrorKind::NotAFile),
+    ] {
+        assert_eq!(result.unwrap_err().kind, kind);
+    }
+    assert_eq!(up("in.csv", "/content/in.csv", true).0.unwrap().bytes, 2);
+    assert_eq!(down("/content/in.csv", "out.csv", true).0.unwrap().bytes, 2);
+
+    m.set_failures(MockFailures {
+        transfer_fails: true,
+        ..MockFailures::default()
+    });
+    let (failed, _) = down("/content/in.csv", "new", false);
+    assert!(failed.unwrap_err().is(ErrorKind::TransferFailed));
+    assert!(!dir.path().join("new").exists());
+    m.set_failures(MockFailures::default());
+
+    m.stop_session(&target, StopOptions::default(), &nc())
+        .unwrap();
+    let (gone, _) = down("/content/in.csv", "new", false);
+    assert!(gone.unwrap_err().is(ErrorKind::SessionGone));
+}

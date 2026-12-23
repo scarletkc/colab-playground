@@ -116,7 +116,7 @@ pub(super) const MESSAGES: Messages = &[
     (SETTINGS_CONTROL_CHANGES_TITLE, "변경도 허용"),
     (
         SETTINGS_CONTROL_CHANGES_DESCRIPTION,
-        "켜면 해당 프로그램이 활성 계정에서 런타임을 시작하고 자동 중지를 연장하거나 설정하며 포트를 포워딩하고 그 위에서 코드와 플러그인을 실행할 수 있고, 저장된 모든 계정의 런타임을 중지하고, 사용량을 새로 고치고, 저장된 계정 간에 전환할 수 있습니다. 실행된 코드와 플러그인은 해당 런타임의 모든 것을 변경할 수 있습니다. 런타임은 중지될 때까지 컴퓨팅 단위를 사용합니다. 기본값과 한도는 그대로 적용되며, 이를 변경할 수 있는 곳은 이 창뿐입니다.",
+        "켜면 해당 프로그램이 활성 계정에서 런타임을 시작하고 자동 중지를 연장하거나 설정하며 포트를 포워딩하고 그 위에서 코드와 플러그인을 실행하고 이 컴퓨터와 파일을 주고받을 수 있고, 저장된 모든 계정의 런타임을 중지하고, 사용량을 새로 고치고, 저장된 계정 간에 전환할 수 있습니다. 실행된 코드와 플러그인은 해당 런타임의 모든 것을 변경할 수 있습니다. 런타임은 중지될 때까지 컴퓨팅 단위를 사용합니다. 기본값과 한도는 그대로 적용되며, 이를 변경할 수 있는 곳은 이 창뿐입니다.",
     ),
     (SETTINGS_CONTROL_PROGRAM_TITLE, "실행할 프로그램"),
     (
@@ -144,6 +144,18 @@ pub(super) const MESSAGES: Messages = &[
     (
         CTL_STOPPING_CODE_TOAST,
         "명령줄 요청에 따라 {name}에서 실행 중인 코드 중지 중",
+    ),
+    (
+        CTL_UPLOADING_TOAST,
+        "명령줄 요청에 따라 {file}을(를) {name}(으)로 복사 중",
+    ),
+    (
+        CTL_DOWNLOADING_TOAST,
+        "명령줄 요청에 따라 {name}에서 {file} 복사 중",
+    ),
+    (
+        CTL_CANCELLING_TRANSFER_TOAST,
+        "명령줄 요청에 따라 {file} 복사 취소 중",
     ),
     (
         CTL_RUNNING_PLUGIN_TOAST,
@@ -623,6 +635,13 @@ pub(super) const MESSAGES: Messages = &[
     (
         ERR_CODE_FAILED,
         "코드가 실패했습니다. 종료 코드가 0이 아니었거나 런타임의 다른 무언가가 종료했습니다.",
+    ),
+    (ERR_FILE_NOT_FOUND, "{path}에 아무것도 없습니다."),
+    (ERR_NOT_A_FILE, "{path}은(는) 파일이 아닙니다."),
+    (ERR_FILE_EXISTS, "{path}에 이미 파일이 있습니다."),
+    (
+        ERR_TRANSFER_FAILED,
+        "이 컴퓨터와 런타임 간에 파일을 복사하지 못했습니다.",
     ),
     (ERR_GIT_FAILED, "Git 저장소를 다운로드하지 못했습니다."),
     (ERR_INSTALL_FAILED, "Colab CLI를 설치하지 못했습니다."),

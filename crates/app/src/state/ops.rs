@@ -62,6 +62,8 @@ pub enum Op {
     CloseForward(u64),
     /// Starting, reading or stopping code run on a runtime (keyed by its operation).
     Code(u64),
+    /// Copying a file to or from a runtime (keyed by its operation).
+    Transfer(u64),
     Plugins,
     /// Checking a plugin folder or Git URL before installing.
     InspectPlugin,

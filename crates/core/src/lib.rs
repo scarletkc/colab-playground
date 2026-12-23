@@ -26,6 +26,7 @@ pub mod provision;
 pub mod quant;
 pub mod real;
 pub mod sessions;
+pub mod transfer;
 pub mod tunnel;
 pub mod update;
 pub mod updater;

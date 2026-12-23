@@ -110,7 +110,7 @@ pub(super) const MESSAGES: Messages = &[
     (SETTINGS_CONTROL_CHANGES_TITLE, "同时允许更改"),
     (
         SETTINGS_CONTROL_CHANGES_DESCRIPTION,
-        "开启后，这些程序可以在当前账号上启动运行时、延长或设置其自动停止时间、转发其端口、在其上运行代码和插件，停止任何已保存账号上的运行时，刷新用量，并在已保存的账号之间切换。它们运行的代码和插件可以更改所在运行时上的任何内容。运行时在停止前会一直消耗计算单元。你的默认值和限制依然适用，且只能在此窗口中更改。",
+        "开启后，这些程序可以在当前账号上启动运行时、延长或设置其自动停止时间、转发其端口、在其上运行代码和插件、在其与这台电脑之间复制文件，停止任何已保存账号上的运行时，刷新用量，并在已保存的账号之间切换。它们运行的代码和插件可以更改所在运行时上的任何内容。运行时在停止前会一直消耗计算单元。你的默认值和限制依然适用，且只能在此窗口中更改。",
     ),
     (SETTINGS_CONTROL_PROGRAM_TITLE, "要运行的程序"),
     (
@@ -135,6 +135,18 @@ pub(super) const MESSAGES: Messages = &[
     (
         CTL_STOPPING_CODE_TOAST,
         "正在按命令行的请求停止 {name} 上运行的代码",
+    ),
+    (
+        CTL_UPLOADING_TOAST,
+        "正在按命令行的请求将 {file} 复制到 {name}",
+    ),
+    (
+        CTL_DOWNLOADING_TOAST,
+        "正在按命令行的请求从 {name} 复制 {file}",
+    ),
+    (
+        CTL_CANCELLING_TRANSFER_TOAST,
+        "正在按命令行的请求取消复制 {file}",
     ),
     (
         CTL_RUNNING_PLUGIN_TOAST,
@@ -533,6 +545,13 @@ pub(super) const MESSAGES: Messages = &[
     (
         ERR_CODE_FAILED,
         "代码运行失败：退出码不是 0，或被运行时上的其他程序结束。",
+    ),
+    (ERR_FILE_NOT_FOUND, "{path} 不存在。"),
+    (ERR_NOT_A_FILE, "{path} 不是文件。"),
+    (ERR_FILE_EXISTS, "{path} 已有文件。"),
+    (
+        ERR_TRANSFER_FAILED,
+        "无法在这台电脑与运行时之间复制该文件。",
     ),
     (ERR_GIT_FAILED, "无法下载 Git 仓库。"),
     (ERR_INSTALL_FAILED, "安装 Colab CLI 失败。"),

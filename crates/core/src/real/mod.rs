@@ -14,6 +14,7 @@ mod login;
 mod provisioning;
 mod runs;
 mod slot;
+mod transfer;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;

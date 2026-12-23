@@ -49,6 +49,8 @@ pub struct MockFailures {
     pub plugin_fail_stage: Option<String>,
     /// Code run on a runtime prints a traceback and exits with code 1 when it ends.
     pub code_fails: bool,
+    /// Copying a file to or from a runtime fails at its first part.
+    pub transfer_fails: bool,
     /// Usage fetches fail (snapshots turn stale).
     pub usage_fetch_fails: bool,
     /// The CLI's credential slot holds a signed-in Google account that is not
@@ -122,6 +124,7 @@ impl Default for MockFailures {
             ssh_busy_attempts: 0,
             plugin_fail_stage: None,
             code_fails: false,
+            transfer_fails: false,
             usage_fetch_fails: false,
             unadopted_slot: false,
             interrupted_add: false,

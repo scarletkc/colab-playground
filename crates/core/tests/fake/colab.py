@@ -7,11 +7,12 @@ global ``--config`` state files and their pruning, ``sessions`` / ``usage``
 / ``new`` / ``exec`` / ``stop`` / ``version`` / ``whoami`` output formats and
 exit codes, the copy-paste OAuth prompt, HTTP 400 for unentitled
 accelerators, an allocation request Colab never answers, ``ssh --proxy-mode``
-(including its auto-create of unknown session names and HTTP 429), and
-``drivemount`` (see fake_automation). Snippets sent with ``exec`` are compiled
+(including its auto-create of unknown session names and HTTP 429), ``upload`` /
+``download`` (whose errors hold the runtime's proxy token, as 0.8.1 prints
+them), and ``drivemount`` (see fake_automation). Snippets sent with ``exec`` are compiled
 (syntax errors surface like kernel tracebacks) and the core's known snippets
-get simulated answers, except the code-run ones, which run for real in a folder
-that stands for the runtime's. Runtimes are allocated only through the fake
+get simulated answers, except the ones of code runs and file transfers, which run
+for real in a folder that stands for the runtime's. Runtimes are allocated only through the fake
 ``Client.assign``, as the real CLI's are. State lives under
 ``$CPG_FAKE_STATE`` (see fake_common).
 """
@@ -21,6 +22,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sys
 import time
 
@@ -209,6 +211,11 @@ def simulate(code, env, s, ep, a):
     now = time.time()
     if VM_BASE + "/code/" in code:
         return run_code_snippet(code, env, ep)
+    if "CPG_FILE_STAGE" in code:
+        vm = os.path.join(fc.STATE, "vm", ep)
+        paths = {k: vm + env[k] for k in ("CPG_FILE_STAGE", "CPG_FILE_PATH") if env[k]}
+        result = run_code_snippet(code, dict(env, **paths), ep)
+        return json.loads(json.dumps(result).replace(vm, ""))
     if '"--query-gpu=name,memory.total"' in code:
         names = {"T4": "Tesla T4", "L4": "NVIDIA L4", "H100": "NVIDIA H100 80GB HBM3", "G4": "NVIDIA RTX PRO 6000"}
         gpu = names.get(a["accelerator"])
@@ -358,6 +365,72 @@ def record_history(session, env, code, result):
         fh.write(json.dumps(event) + "\n")
 
 
+def on_runtime(ep, path):
+    """Where a path of Jupyter's file API is: it starts at the runtime's /, whatever it starts with."""
+    return os.path.join(fc.STATE, "vm", ep, path.strip("/"))
+
+
+def transfer_error(state_path, session, path):
+    """What `requests` says when the knobs fail this request: 0.8.1 puts the address into it."""
+    end = time.time() + 60
+    while fc.knob("transfer_hold") and time.time() < end:
+        time.sleep(0.05)
+    s = fc.server()
+    left, how = s["knobs"]["transfer_errors"], s["knobs"]["transfer_error"]
+    if not left:
+        return None
+    s["knobs"]["transfer_errors"] = left - 1
+    fc.save_server(s)
+    if how == "damaged":
+        return how
+    token = fc.read_json(state_path, {})[session]["token"]
+    asked = "/api/contents/%s?authuser=0&colab-runtime-proxy-token=%s" % (path.strip("/"), token)
+    if how == "connection":
+        return ("HTTPSConnectionPool(host='8080-fake.colab.dev', port=443): Max retries exceeded with url: %s "
+                "(Caused by NewConnectionError('Failed to establish a new connection'))" % asked)
+    return "500 Server Error: Internal Server Error for url: https://8080-fake.colab.dev" + asked
+
+
+def cmd_upload(state_path, args):
+    name = require_account()
+    session, (local, remote) = opt(args, "-s", "--session"), args[-2:]
+    _, ep, _ = lookup(state_path, name, session)
+    if not os.path.exists(local):
+        out("[colab] Local file '%s' not found." % local)
+        return 1
+    failed = transfer_error(state_path, session, remote)
+    if failed and failed != "damaged":
+        out("[colab] Upload failed: %s" % failed)
+        return 1
+    path = on_runtime(ep, remote)
+    shutil.copyfile(local, path)
+    if failed:
+        with open(path, "ab") as fh:
+            fh.write(b"?")
+    out("[colab] Uploaded '%s' to '%s'" % (local, remote))
+    return 0
+
+
+def cmd_download(state_path, args):
+    name = require_account()
+    session, (remote, local) = opt(args, "-s", "--session"), args[-2:]
+    _, ep, _ = lookup(state_path, name, session)
+    failed = transfer_error(state_path, session, remote)
+    if failed and failed != "damaged":
+        out("[colab] Download failed: %s" % failed)
+        return 1
+    path = on_runtime(ep, remote)
+    if not os.path.isfile(path):
+        out("[colab] Download failed: File or directory not found: %s" % remote)
+        return 1
+    shutil.copyfile(path, local)
+    if failed:
+        with open(local, "ab") as fh:
+            fh.write(b"?")
+    out("[colab] Downloaded '%s' to '%s'" % (remote, local))
+    return 0
+
+
 def cmd_stop(state_path, args):
     name = require_account()
     session = opt(args, "-s", "--session")
@@ -470,7 +543,8 @@ def main():
         out("Version: 0.8.1-fake")
         return 0
     handlers = {"sessions": cmd_sessions, "usage": cmd_usage, "new": cmd_new, "exec": cmd_exec,
-                "stop": cmd_stop, "whoami": cmd_whoami, "ssh": cmd_ssh, "drivemount": cmd_drivemount}
+                "stop": cmd_stop, "whoami": cmd_whoami, "ssh": cmd_ssh, "drivemount": cmd_drivemount,
+                "upload": cmd_upload, "download": cmd_download}
     if cmd not in handlers:
         err("Error: No such command '%s'." % cmd)
         return 2

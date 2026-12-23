@@ -122,7 +122,7 @@ pub(super) const MESSAGES: Messages = &[
     (SETTINGS_CONTROL_CHANGES_TITLE, "Also allow changes"),
     (
         SETTINGS_CONTROL_CHANGES_DESCRIPTION,
-        "Those programs can then start runtimes on the active account, extend or set their auto-stop, forward their ports and run code and plugins on them, stop runtimes on any saved account, refresh usage and switch between saved accounts. The code and plugins they run can change anything on their runtime. Runtimes use compute units until they stop. Your defaults and limits still apply, and only this window can change them.",
+        "Those programs can then start runtimes on the active account, extend or set their auto-stop, forward their ports, run code and plugins on them and copy files between them and this computer, stop runtimes on any saved account, refresh usage and switch between saved accounts. The code and plugins they run can change anything on their runtime. Runtimes use compute units until they stop. Your defaults and limits still apply, and only this window can change them.",
     ),
     (SETTINGS_CONTROL_PROGRAM_TITLE, "Program to run"),
     (
@@ -156,6 +156,18 @@ pub(super) const MESSAGES: Messages = &[
     (
         CTL_STOPPING_CODE_TOAST,
         "Stopping the code that runs on {name}, as asked from the command line",
+    ),
+    (
+        CTL_UPLOADING_TOAST,
+        "Copying {file} to {name}, as asked from the command line",
+    ),
+    (
+        CTL_DOWNLOADING_TOAST,
+        "Copying {file} from {name}, as asked from the command line",
+    ),
+    (
+        CTL_CANCELLING_TRANSFER_TOAST,
+        "Cancelling the copy of {file}, as asked from the command line",
     ),
     (
         CTL_RUNNING_PLUGIN_TOAST,
@@ -647,6 +659,13 @@ pub(super) const MESSAGES: Messages = &[
     (
         ERR_CODE_FAILED,
         "The code failed: it exited with a code other than 0, or something on the runtime ended it.",
+    ),
+    (ERR_FILE_NOT_FOUND, "Nothing is at {path}."),
+    (ERR_NOT_A_FILE, "{path} is not a file."),
+    (ERR_FILE_EXISTS, "A file is already at {path}."),
+    (
+        ERR_TRANSFER_FAILED,
+        "The file couldn't be copied to or from the runtime.",
     ),
     (ERR_GIT_FAILED, "The Git repository couldn't be downloaded."),
     (ERR_INSTALL_FAILED, "Installing the Colab CLI failed."),
