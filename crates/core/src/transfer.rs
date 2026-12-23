@@ -12,8 +12,9 @@ use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf, is_separator};
-use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::SystemTime;
+use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
+use std::thread;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -274,6 +275,10 @@ pub(crate) fn growing_name(transfer: &str) -> String {
     format!(".{transfer}.part")
 }
 
+/// How long quitting waits for the files of unfinished downloads to go. A network drive that no
+/// longer answers can hold up a removal for good.
+const REMOVED_WITHIN: Duration = Duration::from_secs(2);
+
 /// What the downloads of a backend share.
 #[derive(Debug, Default)]
 pub(crate) struct Downloads {
@@ -293,9 +298,17 @@ impl Downloads {
 
     pub(crate) fn remove_unfinished(&self) {
         let files = std::mem::take(&mut *self.unfinished());
-        for file in files {
-            let _ = fs::remove_file(file);
+        if files.is_empty() {
+            return;
         }
+        let (done, removed) = mpsc::channel();
+        thread::spawn(move || {
+            for file in files {
+                let _ = fs::remove_file(file);
+            }
+            let _ = done.send(());
+        });
+        let _ = removed.recv_timeout(REMOVED_WITHIN);
     }
 }
 
