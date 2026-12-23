@@ -106,10 +106,7 @@ pub fn locate(
             })
         }
         Platform::MacOs => {
-            if exe
-                .components()
-                .any(|part| part.as_os_str() == "AppTranslocation")
-            {
+            if is_translocated(exe) {
                 return Err(Unsupported::Translocated);
             }
             let named = |path: Option<&Path>, name: &str| {
@@ -142,6 +139,13 @@ pub fn locate(
             })
         }
     }
+}
+
+/// Whether macOS runs the program at `exe` from a read-only copy of its bundle (see
+/// [`Unsupported::Translocated`]).
+fn is_translocated(exe: &Path) -> bool {
+    exe.components()
+        .any(|part| part.as_os_str() == "AppTranslocation")
 }
 
 /// Whether this process can create files in `folder`: tries it with a file it removes again
@@ -177,6 +181,80 @@ pub fn this_copy() -> Result<(Install, Platform, &'static str), Unsupported> {
     locate(platform, &exe, &probe_writable).map(|install| (install, platform, target))
 }
 
+/// The bundle identifier the release workflow writes into `Info.plist`.
+const BUNDLE_ID: &str = "io.github.scarletkc.colab-playground";
+
+/// A copy of the app installed in Applications while another copy runs from elsewhere.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstalledCopy {
+    pub path: String,
+    pub version: String,
+}
+
+/// The copy in one of the `applications` folders, when the program at `exe`, of version
+/// `current`, runs from none of them. macOS lets both be opened, and nothing else tells the user
+/// which one they are in.
+pub fn installed_copy(
+    exe: &Path,
+    current: &str,
+    applications: &[PathBuf],
+) -> Option<InstalledCopy> {
+    if applications.iter().any(|folder| exe.starts_with(folder)) {
+        return None;
+    }
+    let running = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_owned());
+    applications
+        .iter()
+        .filter_map(|folder| std::fs::read_dir(folder).ok())
+        .flat_map(|entries| entries.flatten())
+        .find_map(|entry| {
+            let app = entry.path();
+            // A link in Applications to the running bundle is this copy, not a second one.
+            if running.starts_with(std::fs::canonicalize(&app).ok()?) {
+                return None;
+            }
+            let info = std::fs::read_to_string(app.join("Contents/Info.plist")).ok()?;
+            if plist_string(&info, "CFBundleIdentifier")? != BUNDLE_ID {
+                return None;
+            }
+            let version = plist_string(&info, "CFBundleShortVersionString")?;
+            // A download moved there in a terminal, not in Finder, is translocated too, and the
+            // path no longer says where from: at the same version this may be the only copy, which
+            // the user must not be told to delete.
+            if version == current && is_translocated(exe) {
+                return None;
+            }
+            Some(InstalledCopy {
+                path: app.display().to_string(),
+                version: version.to_owned(),
+            })
+        })
+}
+
+/// The string under `key` in an XML property list, which is how a release writes its own. Other
+/// apps' lists may be binary; those are not ours.
+fn plist_string<'a>(info: &'a str, key: &str) -> Option<&'a str> {
+    let (_, after) = info.split_once(&format!("<key>{key}</key>"))?;
+    let (value, _) = after
+        .trim_start()
+        .strip_prefix("<string>")?
+        .split_once("</string>")?;
+    Some(value)
+}
+
+/// [`installed_copy`] for this process: only a macOS release download can have one.
+pub fn other_installed_copy() -> Option<InstalledCopy> {
+    if matches!(this_copy(), Err(Unsupported::DevelopmentBuild))
+        || Platform::current() != Some(Platform::MacOs)
+    {
+        return None;
+    }
+    let exe = crate::host::current_program().ok()?;
+    let mut applications = vec![PathBuf::from("/Applications")];
+    applications.extend(std::env::home_dir().map(|home| home.join("Applications")));
+    installed_copy(&exe, crate::update::CURRENT_VERSION, &applications)
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -209,6 +287,79 @@ mod tests {
             archive_root("aarch64-apple-darwin"),
             "colab-playground-aarch64-apple-darwin"
         );
+    }
+
+    #[test]
+    fn a_copy_outside_applications_finds_the_installed_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let applications = [dir.path().join("Applications")];
+        let install = |app: &str, id: &str| {
+            let contents = applications[0].join(app).join("Contents");
+            fs::create_dir_all(&contents).unwrap();
+            fs::write(
+                contents.join("Info.plist"),
+                format!(
+                    "<dict>\n  <key>CFBundleIdentifier</key>\n  <string>{id}</string>\n  \
+                     <key>CFBundleShortVersionString</key>\n  <string>0.7.0</string>\n</dict>"
+                ),
+            )
+            .unwrap();
+        };
+        let program = "Colab Playground.app/Contents/MacOS/colab-playground";
+        let downloaded = dir.path().join("Downloads").join(program);
+        assert_eq!(installed_copy(&downloaded, "0.8.0", &applications), None);
+        install("Other.app", "com.example.other");
+        assert_eq!(installed_copy(&downloaded, "0.8.0", &applications), None);
+        install("Colab Playground.app", BUNDLE_ID);
+        let app = applications[0].join("Colab Playground.app");
+        assert_eq!(
+            installed_copy(&downloaded, "0.8.0", &applications),
+            Some(InstalledCopy {
+                path: app.display().to_string(),
+                version: "0.7.0".into(),
+            })
+        );
+        assert_eq!(
+            installed_copy(&applications[0].join(program), "0.7.0", &applications),
+            None,
+            "the installed copy itself"
+        );
+        let translocated = dir.path().join("AppTranslocation/0A1B/d").join(program);
+        assert!(
+            installed_copy(&translocated, "0.8.0", &applications).is_some(),
+            "another version is another copy"
+        );
+        assert_eq!(
+            installed_copy(&translocated, "0.7.0", &applications),
+            None,
+            "maybe the installed copy itself"
+        );
+        assert!(
+            installed_copy(&downloaded, "0.7.0", &applications).is_some(),
+            "the path says it is not the installed one"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_applications_to_the_running_copy_is_not_a_second_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Downloads/Colab Playground.app");
+        let exe = bundle.join("Contents/MacOS/colab-playground");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, "").unwrap();
+        fs::write(
+            bundle.join("Contents/Info.plist"),
+            format!(
+                "<key>CFBundleIdentifier</key><string>{BUNDLE_ID}</string>\
+                 <key>CFBundleShortVersionString</key><string>0.8.0</string>"
+            ),
+        )
+        .unwrap();
+        let applications = dir.path().join("Applications");
+        fs::create_dir_all(&applications).unwrap();
+        std::os::unix::fs::symlink(&bundle, applications.join("Colab Playground.app")).unwrap();
+        assert_eq!(installed_copy(&exe, "0.8.0", &[applications]), None);
     }
 
     #[test]

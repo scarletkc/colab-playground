@@ -8,7 +8,11 @@ pub mod plugins;
 pub mod sessions;
 pub mod settings;
 
-use colab_playground_core::{cli::MIN_CLI_VERSION, updater::SelfUpdate};
+use colab_playground_core::{
+    cli::MIN_CLI_VERSION,
+    update::{CURRENT_VERSION, Version},
+    updater::SelfUpdate,
+};
 use ely_gpui_component::{
     buttons::{Button, ButtonVariant},
     feedback::Alert,
@@ -35,6 +39,7 @@ pub fn render(
     let route = state.route();
     let banners: Vec<AnyElement> = [
         cli_upgrade_banner(state, handle, cx),
+        second_copy_banner(state, handle, cx),
         update_banner(state, handle, cx),
     ]
     .into_iter()
@@ -68,6 +73,9 @@ pub const CLI_UPGRADE_CHECK_SELECTOR: &str = "cli-upgrade-check";
 pub const CLI_UPGRADE_CANCEL_SELECTOR: &str = "cli-upgrade-cancel";
 /// Id of a failed upgrade's error alert, tagged `error-cli-upgrade`.
 pub const CLI_UPGRADE_ERROR_ID: &str = "cli-upgrade";
+
+pub const SECOND_COPY_SELECTOR: &str = "second-copy";
+pub const SECOND_COPY_DISMISS: &str = "second-copy-dismiss";
 
 pub const UPDATE_NOTICE_SELECTOR: &str = "update-notice";
 /// "Download and restart" on the banner.
@@ -217,6 +225,55 @@ fn cli_upgrade_banner(state: &AppState, handle: &Entity<AppState>, cx: &App) -> 
         tagged(CLI_UPGRADE_NOTICE_SELECTOR, column)
             .w_full()
             .into_any_element(),
+    )
+}
+
+/// This copy runs outside Applications while another is installed there: which is which, and
+/// how to keep only the newer one.
+fn second_copy_banner(state: &AppState, handle: &Entity<AppState>, cx: &App) -> Option<AnyElement> {
+    let installed = state.second_copy_notice()?;
+    let older = Version::parse(&installed.version) < Version::parse(CURRENT_VERSION);
+    let body = tr_args(
+        cx,
+        if older {
+            keys::SECOND_COPY_REPLACE
+        } else {
+            keys::SECOND_COPY_USE_INSTALLED
+        },
+        &[
+            ("current", CURRENT_VERSION),
+            ("installed", &installed.version),
+            ("path", &installed.path),
+        ],
+    );
+    let theme = cx.theme();
+    Some(
+        tagged(
+            SECOND_COPY_SELECTOR,
+            div()
+                .w_full()
+                .max_w(theme.container_width(ContainerSize::Lg))
+                .mx_auto()
+                .px_6()
+                .pt_4()
+                .child(
+                    Alert::new(
+                        "second-copy",
+                        Severity::Warning,
+                        tr(cx, keys::SECOND_COPY_TITLE),
+                    )
+                    .body(body)
+                    .action(banner_button(
+                        SECOND_COPY_DISMISS,
+                        tr(cx, keys::UPDATE_DISMISS),
+                        false,
+                        handle,
+                        AppState::dismiss_second_copy,
+                    )),
+                ),
+        )
+        .w_full()
+        .into_any_element(),
     )
 }
 

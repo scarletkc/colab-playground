@@ -137,6 +137,13 @@ pub struct Settings {
         skip_serializing_if = "Option::is_none"
     )]
     pub update_dismissed: Option<String>,
+    /// This app's version when the notice about a second copy was dismissed.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub second_copy_dismissed: Option<String>,
     /// A release whose download failed its signature or checksum check. The app never points
     /// at its files again (a download by hand would skip the check), across restarts too.
     #[serde(

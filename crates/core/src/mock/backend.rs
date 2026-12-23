@@ -20,7 +20,7 @@ use crate::provision::{self, ProvisionEvent, ProvisionOutcome, ProvisionSpec};
 use crate::quant::GgufListing;
 use crate::sessions::{HardwareRate, RunRecord, TrackedSession};
 use crate::tunnel::{TunnelEvent, TunnelId, TunnelInfo, TunnelSpec, TunnelState};
-use crate::updater::{Installed, SelfUpdate, Unsupported, UpdateProgress};
+use crate::updater::{Installed, InstalledCopy, SelfUpdate, Unsupported, UpdateProgress};
 use crate::usage::poll_due;
 
 use super::provisioning::MockOps;
@@ -28,6 +28,9 @@ use super::{
     MCodeRun, MOCK_CODE_RUN, MOCK_UPDATE_SIZE, MOCK_UPDATE_STEPS, MockBackend, catalog,
     mock_app_folder, mock_listing,
 };
+
+/// Older than any build, as the copy left behind by a manual update is.
+const MOCK_INSTALLED_VERSION: &str = "0.0.1";
 
 impl Backend for MockBackend {
     fn kind(&self) -> BackendKind {
@@ -900,6 +903,13 @@ impl Backend for MockBackend {
         } else {
             SelfUpdate::Supported
         }
+    }
+
+    fn installed_copy(&self) -> Option<InstalledCopy> {
+        self.w().failures.second_copy.then(|| InstalledCopy {
+            path: "/Applications/Colab Playground.app".into(),
+            version: MOCK_INSTALLED_VERSION.into(),
+        })
     }
 
     fn install_update(

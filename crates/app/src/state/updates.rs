@@ -21,7 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use colab_playground_core::{
     Error, ErrorKind, Result,
     update::{self, Release, UpdateStatus, Version},
-    updater::{Installed, SelfUpdate, UpdateProgress},
+    updater::{Installed, InstalledCopy, SelfUpdate, UpdateProgress},
 };
 use ely_gpui_component::{feedback::Toast, primitives::Severity};
 use gpui::Context;
@@ -143,6 +143,19 @@ impl AppState {
         matches!(self.self_update, Some(SelfUpdate::Supported))
     }
 
+    /// The copy in Applications to tell the user about, until they dismiss it for this version.
+    pub fn second_copy_notice(&self) -> Option<&InstalledCopy> {
+        self.installed_copy.as_ref().filter(|_| {
+            self.settings.second_copy_dismissed.as_deref() != Some(update::CURRENT_VERSION)
+        })
+    }
+
+    pub fn dismiss_second_copy(&mut self, cx: &mut Context<Self>) {
+        self.settings.second_copy_dismissed = Some(update::CURRENT_VERSION.to_owned());
+        self.persist_settings(cx);
+        cx.notify();
+    }
+
     pub fn checks_updates(&self) -> bool {
         self.settings.check_updates.0
     }
@@ -193,13 +206,14 @@ impl AppState {
         self.run_backend(
             Op::UpdateSupport,
             cx,
-            |backend, _| Ok(backend.self_update()),
+            |backend, _| Ok((backend.self_update(), backend.installed_copy())),
             |state, result, cx| {
-                if let Ok(support) = result {
+                if let Ok((support, installed)) = result {
                     if let SelfUpdate::Unsupported(reason) = &support {
                         log::info!("updates: this copy cannot replace itself: {reason:?}");
                     }
                     state.self_update = Some(support);
+                    state.installed_copy = installed;
                     cx.notify();
                 }
             },

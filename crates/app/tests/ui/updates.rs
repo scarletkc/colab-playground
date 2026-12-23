@@ -11,7 +11,8 @@ use colab_playground::{
     ui::{
         overlays::{UPDATE_CONFIRM, UPDATE_OPEN_PAGE, UPDATE_QUIT, UPDATE_RETRY, progress_line},
         pages::{
-            UPDATE_NOTICE_INSTALL, UPDATE_NOTICE_NOTES, UPDATE_NOTICE_OPEN, UPDATE_NOTICE_SELECTOR,
+            SECOND_COPY_DISMISS, SECOND_COPY_SELECTOR, UPDATE_NOTICE_INSTALL, UPDATE_NOTICE_NOTES,
+            UPDATE_NOTICE_OPEN, UPDATE_NOTICE_SELECTOR,
             settings::{UPDATE_CHECK_SELECTOR, UPDATE_INSTALL_SELECTOR, UPDATE_OPEN_SELECTOR},
         },
         sidebar::UPDATE_MARK_SELECTOR,
@@ -651,4 +652,19 @@ fn when_the_new_version_cannot_be_started_the_app_says_so_and_stays(cx: &mut Tes
         app.read(|state, _| matches!(state.overlay(), Some(Overlay::Quit(_)))),
         "Quit goes through the usual question about what is billing"
     );
+}
+
+#[gpui::test]
+fn a_second_copy_in_applications_is_pointed_out_until_dismissed(cx: &mut TestAppContext) {
+    let mut app = TestApp::with(
+        cx,
+        with(MockFailures {
+            second_copy: true,
+            ..MockFailures::default()
+        }),
+    );
+    app.advance(POLL_CHECK);
+    assert!(app.shown(SECOND_COPY_SELECTOR));
+    app.click(SECOND_COPY_DISMISS);
+    assert!(!app.shown(SECOND_COPY_SELECTOR));
 }
