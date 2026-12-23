@@ -204,6 +204,7 @@ const FAILURES: &[(&str, Inject)] = &[
     ("update-available", |f| f.update_available = true),
     ("update-check-fails", |f| f.update_check_fails = true),
     ("update-unsupported", |f| f.update_unsupported = true),
+    ("second-copy", |f| f.second_copy = true),
     ("update-download-fails", |f| f.update_download_fails = true),
     ("update-unverified", |f| f.update_unverified = true),
     ("update-install-fails", |f| f.update_install_fails = true),

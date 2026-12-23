@@ -25,7 +25,7 @@ use crate::provision::{ProvisionEvent, ProvisionOutcome, ProvisionSpec};
 use crate::quant::GgufListing;
 use crate::sessions::{Accelerator, HardwareRate, StopReason, TrackedSession, WatchdogInfo};
 use crate::tunnel::{TunnelEvent, TunnelId, TunnelInfo, TunnelSpec};
-use crate::updater::{Installed, SelfUpdate, Unsupported, UpdateProgress};
+use crate::updater::{Installed, InstalledCopy, SelfUpdate, Unsupported, UpdateProgress};
 use crate::usage::{BalancePoint, UsageSnapshot};
 use crate::vm::RunStatus;
 
@@ -600,6 +600,10 @@ pub trait Backend: Send + Sync {
     /// Cheap: looks at where the program is and tries to create a file next to it.
     fn self_update(&self) -> SelfUpdate {
         SelfUpdate::Unsupported(Unsupported::DevelopmentBuild)
+    }
+    /// macOS: the copy installed in Applications while this one runs from elsewhere.
+    fn installed_copy(&self) -> Option<InstalledCopy> {
+        None
     }
     /// Downloads `release`, checks its signature and checksum, and puts it in place of this
     /// copy; the running process keeps the old version until it is started again

@@ -170,7 +170,8 @@ cargo run -p colab-playground -- --mock-scenario signed-out --mock-fail cli-miss
   forward gets HTTP 429), `plugin-fails` (at the download stage), `watchdog-restart-fails` (setting
   an auto-stop again after cancelling it cannot put the stop back on the runtime), `runtimes-fail`
   (runtimes cannot be listed), `update-available` and `update-check-fails` (the update check),
-  `update-unsupported` (this copy cannot update itself), `update-download-fails`,
+  `update-unsupported` (this copy cannot update itself), `second-copy` (macOS: an older copy is
+  installed in Applications), `update-download-fails`,
   `update-unverified` (the download fails its check), `update-install-fails` (installing an
   update; add `update-available`), `plugin-unloadable` (the plugins folder holds a plugin made
   for a newer version of the app) and `drive-consent-missed` (Colab does not get the first consent

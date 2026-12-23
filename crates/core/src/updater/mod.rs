@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-pub use layout::{Install, Platform, SelfUpdate, Unsupported};
+pub use layout::{Install, InstalledCopy, Platform, SelfUpdate, Unsupported};
 
 use crate::clock::CancelToken;
 use crate::error::{Error, ErrorKind, Result};

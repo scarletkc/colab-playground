@@ -1246,6 +1246,15 @@ pub(super) const MESSAGES: Messages = &[
         CLI_UPGRADE_MANUAL,
         "The app's installer would not replace this copy: upgrade it with the tool that installed it, then choose \"Check again\".",
     ),
+    (SECOND_COPY_TITLE, "Another copy is in Applications"),
+    (
+        SECOND_COPY_REPLACE,
+        "This is version {current}, opened from outside Applications. Version {installed} is still at {path}. To keep only this one, quit both, move this Colab Playground to Applications in Finder and choose Replace.",
+    ),
+    (
+        SECOND_COPY_USE_INSTALLED,
+        "This is version {current}, opened from outside Applications. Version {installed} is installed at {path}. Quit this copy, open that one instead, and delete this copy.",
+    ),
     (UPDATE_DISMISS, "Dismiss"),
     (UPDATE_BADGE, "New"),
     (SETTINGS_LICENSE_TITLE, "Licence"),

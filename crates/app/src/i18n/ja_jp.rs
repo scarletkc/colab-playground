@@ -1339,6 +1339,18 @@ pub(super) const MESSAGES: Messages = &[
         CLI_UPGRADE_MANUAL,
         "アプリのインストーラーではこのコピーを置き換えられません。インストールに使ったツールでアップグレードしてから、「再確認」を選んでください。",
     ),
+    (
+        SECOND_COPY_TITLE,
+        "「アプリケーション」に別のコピーがあります",
+    ),
+    (
+        SECOND_COPY_REPLACE,
+        "実行中のバージョン {current} は「アプリケーション」の外から開かれています。{path} にはバージョン {installed} が残っています。こちらだけを残すには、両方を終了し、Finder でこの Colab Playground を「アプリケーション」に移動して「置き換える」を選んでください。",
+    ),
+    (
+        SECOND_COPY_USE_INSTALLED,
+        "実行中のバージョン {current} は「アプリケーション」の外から開かれています。{path} にはバージョン {installed} がインストールされています。このコピーを終了してインストール済みの方を開き、このコピーを削除してください。",
+    ),
     (UPDATE_DISMISS, "今後表示しない"),
     (UPDATE_BADGE, "新バージョン"),
     (SETTINGS_LICENSE_TITLE, "ライセンス"),

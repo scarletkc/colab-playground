@@ -30,7 +30,7 @@ use colab_playground_core::{
     backend::BackendKind as Flavor,
     backend::LoginFlow,
     host::ProbeReport,
-    updater::{Installed, SelfUpdate},
+    updater::{Installed, InstalledCopy, SelfUpdate},
 };
 use ely_gpui_component::{
     feedback::{Toast, Toaster},
@@ -185,6 +185,7 @@ pub struct AppState {
     update: updates::UpdateCheck,
     /// Whether this copy can replace itself (`None` until the backend has said).
     self_update: Option<SelfUpdate>,
+    installed_copy: Option<InstalledCopy>,
     /// An update put in place, waiting to restart into it.
     installed: Option<Installed>,
     /// When an update check was last tried in this run, answered or not.
@@ -330,6 +331,7 @@ impl AppState {
                 settings_focus: None,
                 update: updates::UpdateCheck::default(),
                 self_update: None,
+                installed_copy: None,
                 installed: None,
                 update_attempted_at: None,
                 update_answered_at: None,

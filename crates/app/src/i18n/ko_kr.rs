@@ -1255,6 +1255,18 @@ pub(super) const MESSAGES: Messages = &[
         CLI_UPGRADE_MANUAL,
         "앱의 설치 프로그램으로는 이 사본을 바꿀 수 없습니다. 설치에 사용한 도구로 업그레이드한 다음 '다시 확인'을 선택하세요.",
     ),
+    (
+        SECOND_COPY_TITLE,
+        "응용 프로그램 폴더에 다른 사본이 있습니다",
+    ),
+    (
+        SECOND_COPY_REPLACE,
+        "지금 실행 중인 버전 {current}은(는) 응용 프로그램 폴더 밖에서 열렸습니다. {path}에는 버전 {installed}이(가) 남아 있습니다. 이 버전만 남기려면 두 사본을 모두 종료하고 Finder에서 이 Colab Playground를 응용 프로그램 폴더로 옮긴 다음 대치를 선택하세요.",
+    ),
+    (
+        SECOND_COPY_USE_INSTALLED,
+        "지금 실행 중인 버전 {current}은(는) 응용 프로그램 폴더 밖에서 열렸습니다. {path}에 버전 {installed}이(가) 설치되어 있습니다. 이 사본을 종료하고 설치된 사본을 연 다음 이 사본을 삭제하세요.",
+    ),
     (UPDATE_DISMISS, "다시 표시 안 함"),
     (UPDATE_BADGE, "새 버전"),
     (SETTINGS_LICENSE_TITLE, "라이선스"),
