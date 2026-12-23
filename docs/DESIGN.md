@@ -155,10 +155,15 @@ Properties the code must keep. A change that breaks one is wrong even if every t
   (the app busy starting, closing, updating or changing accounts) is refused, not queued. A
   request whose client stopped waiting before the app began on it is left undone. Once an
   operation has begun, a client that goes away cancels nothing: it ends on its own or when it is
-  cancelled by name. Running code on a runtime is the one change with no counterpart in the
-  window: it runs there as a plugin's script does, never on this computer, and the code can
-  change anything on that runtime, even end what stops the runtime with the app closed; the stops
-  that the app makes itself while it runs still hold.
+  cancelled by name. Two changes have no counterpart in the window. Code that is run on a runtime
+  runs there as a plugin's script does, never on this computer, and can change anything on that
+  runtime, even end what stops the runtime with the app closed; the stops that the app makes
+  itself while it runs still hold. Files are copied to and from a runtime as the next rule says.
+- **Copying a file never loses one, and an agent copies only what the user shared.** A file that
+  is at the destination is replaced only when asked for, and only by a whole copy: a failure or a
+  cancel leaves it as it was. `ctl` runs as the user and reaches the files the user can. The MCP
+  server, whose caller can be talked into a call by what it reads, reaches only the folder the
+  user named when setting it up, and no file without one.
 - **The number of sessions the app creates is capped**, so a retry loop cannot fan out into many
   billed VMs.
 - **The app replaces itself only when the user asks, and only with a download whose signature
