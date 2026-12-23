@@ -193,12 +193,17 @@ pub fn installed_copy(exe: &Path, applications: &[PathBuf]) -> Option<InstalledC
     if applications.iter().any(|folder| exe.starts_with(folder)) {
         return None;
     }
+    let running = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_owned());
     applications
         .iter()
         .filter_map(|folder| std::fs::read_dir(folder).ok())
         .flat_map(|entries| entries.flatten())
         .find_map(|entry| {
             let app = entry.path();
+            // A link in Applications to the running bundle is this copy, not a second one.
+            if running.starts_with(std::fs::canonicalize(&app).ok()?) {
+                return None;
+            }
             let info = std::fs::read_to_string(app.join("Contents/Info.plist")).ok()?;
             if plist_string(&info, "CFBundleIdentifier")? != BUNDLE_ID {
                 return None;
@@ -303,6 +308,28 @@ mod tests {
             None,
             "the installed copy itself"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_applications_to_the_running_copy_is_not_a_second_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Downloads/Colab Playground.app");
+        let exe = bundle.join("Contents/MacOS/colab-playground");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, "").unwrap();
+        fs::write(
+            bundle.join("Contents/Info.plist"),
+            format!(
+                "<key>CFBundleIdentifier</key><string>{BUNDLE_ID}</string>\
+                 <key>CFBundleShortVersionString</key><string>0.8.0</string>"
+            ),
+        )
+        .unwrap();
+        let applications = dir.path().join("Applications");
+        fs::create_dir_all(&applications).unwrap();
+        std::os::unix::fs::symlink(&bundle, applications.join("Colab Playground.app")).unwrap();
+        assert_eq!(installed_copy(&exe, &[applications]), None);
     }
 
     #[test]
