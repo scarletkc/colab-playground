@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.9.0](https://github.com/scarletkc/colab-playground/compare/v0.8.0...v0.9.0) (2026-12-23)
+
+
+### Added
+
+* **app:** add a full macOS menu bar, keyboard shortcuts and interface zoom ([#181](https://github.com/scarletkc/colab-playground/issues/181)) ([9c45dbb](https://github.com/scarletkc/colab-playground/commit/9c45dbb675a412c0283172663b65311eceaf17dd)), refs [#180](https://github.com/scarletkc/colab-playground/issues/180)
+* **app:** copy files to and from runtimes from the command line and MCP ([#190](https://github.com/scarletkc/colab-playground/issues/190)) ([28d186e](https://github.com/scarletkc/colab-playground/commit/28d186ee4ec5d87fffdee723cf81313398d32699))
+* **app:** point out a second copy in Applications on macOS ([#186](https://github.com/scarletkc/colab-playground/issues/186)) ([0e10df1](https://github.com/scarletkc/colab-playground/commit/0e10df1cd8178a305624445ce6a05f3272af740e)), refs [#174](https://github.com/scarletkc/colab-playground/issues/174)
+* **app:** run plugins from the command line and MCP ([#188](https://github.com/scarletkc/colab-playground/issues/188)) ([5761259](https://github.com/scarletkc/colab-playground/commit/5761259fd60201400d0f0b0ea6dfea430c1db96e))
+
+
+### Fixed
+
+* **app:** stop the account switch dialog from promising an auto-stop that was cancelled ([#95](https://github.com/scarletkc/colab-playground/issues/95)) ([374b9ad](https://github.com/scarletkc/colab-playground/commit/374b9adcfce086ab82213f2e9090df8154c3b5d1)), refs [#94](https://github.com/scarletkc/colab-playground/issues/94)
+* **app:** stop using several CPU cores for loading animations when no GPU draws the window ([#184](https://github.com/scarletkc/colab-playground/issues/184)) ([1632464](https://github.com/scarletkc/colab-playground/commit/1632464b834beadc5e7f83f6679476fe7045cefa)), refs [#182](https://github.com/scarletkc/colab-playground/issues/182)
+* **core:** keep waiting for a GPU after a transient network error and report CLI network failures clearly ([#179](https://github.com/scarletkc/colab-playground/issues/179)) ([fbb0032](https://github.com/scarletkc/colab-playground/commit/fbb0032955ad3ba5fe1ae4526f33037b355631e3))
+* **core:** measure a hardware's burn rate only once Colab's rate has settled ([#97](https://github.com/scarletkc/colab-playground/issues/97)) ([a769779](https://github.com/scarletkc/colab-playground/commit/a769779d90accffebab9d67c034f01ce3ec2dba2)), refs [#96](https://github.com/scarletkc/colab-playground/issues/96)
+* **core:** retry Google Drive on newer Colab CLIs when access was allowed late ([#187](https://github.com/scarletkc/colab-playground/issues/187)) ([e7e862c](https://github.com/scarletkc/colab-playground/commit/e7e862ca5c50ff8dbcb7d750d33f6702ce2f3c43))
+* **plugins:** keep a finished notebook run's results when its HTML copy cannot be written ([#177](https://github.com/scarletkc/colab-playground/issues/177)) ([449992d](https://github.com/scarletkc/colab-playground/commit/449992d47bda808da722825e80836b6c93a40c4e))
+
+
+### Security
+
+* **core:** keep plugin secrets out of the process list ([#189](https://github.com/scarletkc/colab-playground/issues/189)) ([eae776e](https://github.com/scarletkc/colab-playground/commit/eae776ecced6e5964b8ddf253875fd5fa99b3748))
+
 ## [0.8.0](https://github.com/scarletkc/colab-playground/compare/v0.7.0...v0.8.0) (2026-12-09)
 
 
