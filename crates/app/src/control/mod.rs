@@ -131,9 +131,14 @@ impl Command {
         }
     }
 
+    /// Whether the command copies a file, so that [`Self::look`] has something to look at.
+    fn copies_file(&self) -> bool {
+        matches!(self, Command::Upload(_) | Command::Download(_))
+    }
+
     /// What is on this computer for a command that copies a file, or why it cannot be copied;
-    /// `None` for any other command. Asked before the window is: a disk that sleeps or a share
-    /// that is gone takes long to answer, and the window would stand still with it.
+    /// `None` for any other command. Never on the foreground: a disk that sleeps or a share that
+    /// is gone takes long to answer, and the window would stand still with it.
     pub fn look(&self) -> Option<colab_playground_core::Result<Looked>> {
         let (direction, args) = match self {
             Command::Upload(args) => (Direction::Upload, args),

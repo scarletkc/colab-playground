@@ -435,7 +435,7 @@ fn values_the_window_marks_stale_are_marked_stale(cx: &mut TestAppContext) {
 }
 
 /// Owns a fresh folder and serves requests from `app`, as `main` and `app::run` do.
-fn serving(app: &mut TestApp<'_>) -> (TempDir, Owner) {
+pub(crate) fn serving(app: &mut TestApp<'_>) -> (TempDir, Owner) {
     let dir = tempfile::tempdir().expect("a temp dir");
     let Claim::Owner(mut owner) =
         control::claim_within(dir.path(), Flavor::Mock, Duration::from_millis(300))

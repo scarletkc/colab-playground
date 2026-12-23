@@ -227,7 +227,7 @@ def simulate(code, env, s, ep, a):
     if "CPG_FILE_STAGE" in code:
         vm = os.path.join(fc.STATE, "vm", ep)
         for key in ("CPG_FILE_STAGE", "CPG_FILE_PATH"):
-            if env[key]:
+            if key in env:
                 code = code.replace(env_line(key, env[key]), env_line(key, vm + env[key]))
         return json.loads(json.dumps(run_code_snippet(code, ep)).replace(vm, ""))
     if '"--query-gpu=name,memory.total"' in code:

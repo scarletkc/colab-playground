@@ -149,7 +149,9 @@ impl AppState {
         }
         let Looked { file, local_bytes } = match looked {
             Some(looked) => looked.map_err(|error| local_refusal(&error))?,
-            None => return Refusal::err(Code::InvalidRequest, "there is no file to copy"),
+            None => {
+                return Refusal::err(Code::InvalidRequest, "the file could not be looked at");
+            }
         };
         if self.copying_files() >= TRANSFER_LIMIT {
             return Refusal::err(

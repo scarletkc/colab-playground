@@ -40,6 +40,7 @@ use crate::plugins::{Manifest, PluginFailure, PluginStore, resolve_endpoints};
 use crate::provision;
 use crate::quant::{GgufFile, GgufListing, group};
 use crate::sessions::{Accelerator, Ledger, RunRecord, StopReason, TrackedSession, WatchdogInfo};
+use crate::transfer::Unfinished;
 use crate::tunnel::{TunnelEvent, TunnelId, TunnelInfo, TunnelState};
 use crate::usage::{AccountUsage, Usage};
 
@@ -496,6 +497,7 @@ pub struct MockBackend {
     allocations: Arc<AllocationGate>,
     /// Runs connecting Google Drive that wait for the user's consent.
     drive_consents: Arc<drive::Consents>,
+    unfinished: Arc<Unfinished>,
 }
 
 impl std::fmt::Debug for MockBackend {
@@ -621,6 +623,7 @@ impl MockBackend {
             world: Arc::new(Mutex::new(world)),
             allocations: Arc::default(),
             drive_consents: Arc::default(),
+            unfinished: Arc::default(),
         }
     }
 

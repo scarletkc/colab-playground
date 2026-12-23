@@ -721,6 +721,10 @@ impl Backend for MockBackend {
         self.copy_file(target, file, &events, cancel)
     }
 
+    fn remove_unfinished_downloads(&self) {
+        self.unfinished.remove_all();
+    }
+
     fn run_plugin(
         &self,
         spec: PluginRunSpec,

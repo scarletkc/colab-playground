@@ -4,10 +4,10 @@
 //! of the test's own. A copy runs to its end at the next settle, so it is seen running by asking
 //! before settling.
 
-use std::{fs, path::Path};
+use std::{ffi::OsStr, fs, path::Path, thread, time::Duration};
 
 use colab_playground::{
-    control::{Code, Command, TransferArgs},
+    control::{self, Code, Command, TransferArgs},
     i18n::{self, keys},
     state::TRANSFER_LIMIT,
 };
@@ -16,7 +16,7 @@ use gpui::TestAppContext;
 use serde_json::{Value, json};
 
 use crate::{
-    control::{ALLOWED, CHANGES_ALLOWED, ask, cancel, data, followed, operation, refusal},
+    control::{ALLOWED, CHANGES_ALLOWED, ask, cancel, data, followed, operation, refusal, serving},
     support::{ConfigDir, Options, TestApp},
 };
 
@@ -278,6 +278,38 @@ fn a_copy_that_fails_says_why(cx: &mut TestAppContext) {
     let failed = copy(&mut app, download(sample, dir.path(), true));
     assert_eq!(failed["state"], "failed");
     assert_eq!(failed["error"]["kind"], "transfer_failed");
+}
+
+#[gpui::test]
+fn ctl_is_told_what_is_at_the_paths_it_names(cx: &mut TestAppContext) {
+    let mut app = TestApp::with(cx, demo(CHANGES_ALLOWED, MockFailures::default()));
+    // The request, and the look at the file, come from threads of their own.
+    app.cx.executor().allow_parking();
+    let (owned, _owner) = serving(&mut app);
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let file = dir.path().join("in.csv");
+    fs::write(&file, "a,b").expect("writes");
+    for (file, answered) in [
+        (file, "/data/preview/bytes"),
+        (dir.path().join("none.csv"), "/error/message"),
+    ] {
+        let state = owned.path().as_os_str().to_owned();
+        let asked = thread::spawn(move || {
+            let args = ["upload", "t4-91c2", "--file"].map(OsStr::new);
+            let args = [&args[..], &[file.as_os_str()]].concat();
+            control::run_ctl(&args, Some("mock"), Some(state)).stdout
+        });
+        while !asked.is_finished() {
+            app.settle();
+            thread::sleep(Duration::from_millis(5));
+        }
+        let answer = asked.join().expect("ctl ran");
+        let answer: Value = serde_json::from_str(&answer).expect("JSON");
+        assert!(
+            answer.pointer(answered).is_some_and(|it| !it.is_null()),
+            "{answer}"
+        );
+    }
 }
 
 #[gpui::test]

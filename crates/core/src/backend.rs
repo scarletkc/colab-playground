@@ -595,6 +595,9 @@ pub trait Backend: Send + Sync {
         events: Events<TransferProgress>,
         cancel: &CancelToken,
     ) -> Result<TransferOutcome>;
+    /// Removes the files that downloads are still writing to. For quitting, which waits for none
+    /// of them.
+    fn remove_unfinished_downloads(&self);
 
     // ---- app secrets (stored in the keyring vault; never returned to the UI)
     /// Stores a secret such as `hf_token`.

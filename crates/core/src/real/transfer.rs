@@ -5,7 +5,7 @@
 //! never keeps the user from switching accounts: the next call then fails, and the transfer
 //! with it.
 
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -35,9 +35,8 @@ struct Transfer<'a> {
     id: String,
     /// Where one part at a time waits for the CLI, or was put by it.
     scratch: HostPath,
-    /// Code has run on the runtime, so something may be left there: beside this file, once an
-    /// upload knows where it goes.
-    on_runtime: RefCell<Option<String>>,
+    /// Code has run on the runtime, so something may be left there.
+    on_runtime: Cell<bool>,
     events: &'a Events<TransferProgress>,
 }
 
@@ -68,7 +67,7 @@ impl Inner {
             session: target_name(target)?,
             scratch: self.layout(cancel)?.host_scratch().join(&id),
             id,
-            on_runtime: RefCell::default(),
+            on_runtime: Cell::default(),
             events,
         };
         let result = match file.direction {
@@ -79,8 +78,8 @@ impl Inner {
         let cleanup = CancelToken::new();
         let _ = self.fs().remove(&transfer.scratch, &cleanup);
         let uploaded = result.is_ok() && file.direction == Direction::Upload;
-        if !uploaded && let Some(beside) = transfer.on_runtime.take() {
-            let _ = transfer.run(DISCARD, vec![(ENV_PATH, beside)], &cleanup);
+        if !uploaded && transfer.on_runtime.get() {
+            let _ = transfer.run(DISCARD, vec![], &cleanup);
         }
         result
     }
@@ -112,7 +111,7 @@ impl Transfer<'_> {
             .chain([(ENV_STAGE, self.stage())])
             .map(|(key, value)| (key.to_owned(), value))
             .collect();
-        self.on_runtime.borrow_mut().get_or_insert_default();
+        self.on_runtime.set(true);
         let reply = cli.exec_json(
             &state,
             &self.session,
@@ -179,7 +178,6 @@ impl Transfer<'_> {
             )
         })?;
         let remote = parse_prepared(&prepared)?;
-        *self.on_runtime.borrow_mut() = Some(remote.clone());
         self.progress(&remote, bytes, 0);
         loop {
             let offset = source.read();
@@ -196,47 +194,48 @@ impl Transfer<'_> {
                 parts.push(sha256(&part));
                 self.progress(&remote, bytes, source.read());
             }
-            let last = source.read() == bytes;
-            let whole = if last {
-                let sha256 = source.finish()?;
-                cancel.commit()?;
-                Some(sha256)
-            } else {
-                None
-            };
-            let append = || {
+            self.retrying(passes, cancel, || {
                 self.run(
                     APPEND_UPLOAD,
                     vec![
-                        (ENV_PATH, remote.clone()),
                         (ENV_OFFSET, offset.to_string()),
-                        (ENV_SIZE, bytes.to_string()),
                         (ENV_PARTS, parts.join(",")),
-                        (ENV_LAST, u8::from(last).to_string()),
-                        (ENV_OVERWRITE, overwrite.clone()),
                     ],
                     cancel,
                 )
-            };
-            match whole {
-                // Sent once: when only its answer got lost, the file is in its place, and
-                // sending it again would find that file in the way.
-                Some(sha256) => {
-                    append()?;
-                    return Ok(TransferOutcome {
-                        remote,
-                        bytes,
-                        sha256,
-                    });
-                }
-                None => self.retrying(passes, cancel, append)?,
-            };
+            })?;
+            if source.read() == bytes {
+                break;
+            }
         }
+        let sha256 = source.finish()?;
+        cancel.commit()?;
+        // Sent once: when only its answer got lost, the file is in its place, and sending it
+        // again would find that file in the way.
+        self.run(
+            PLACE_UPLOAD,
+            vec![
+                (ENV_PATH, remote.clone()),
+                (ENV_SIZE, bytes.to_string()),
+                (ENV_OVERWRITE, overwrite),
+            ],
+            cancel,
+        )?;
+        Ok(TransferOutcome {
+            remote,
+            bytes,
+            sha256,
+        })
     }
 
     fn download(&self, file: &FileTransfer, cancel: &CancelToken) -> Result<TransferOutcome> {
         // First, so that nothing is read on the runtime for a destination that is refused.
-        let mut copy = Destination::create(&file.local, file.overwrite, &self.id)?;
+        let mut copy = Destination::create(
+            &file.local,
+            file.overwrite,
+            &self.id,
+            &self.inner.unfinished,
+        )?;
         // The CLI makes no folder, and writes over this file with the owner-only mode it has.
         self.inner.fs().write(&self.scratch, b"", cancel)?;
         let (mut transferred, mut stamp) = (0, String::new());

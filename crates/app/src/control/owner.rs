@@ -19,9 +19,12 @@ use colab_playground_core::{
 };
 use futures::{
     StreamExt,
-    channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
+    channel::{
+        mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
+        oneshot,
+    },
 };
-use gpui::{App, Entity, Global};
+use gpui::{App, AsyncApp, Entity, Global, WeakEntity};
 
 use super::{
     Code, Command, Endpoint, MAX_REQUEST_BYTES, PROTOCOL_VERSION, Response, Token, ctl,
@@ -76,8 +79,6 @@ pub struct Service {
 
 struct Job {
     command: Command,
-    /// [`Command::look`], done on the listener's thread.
-    looked: Option<colab_playground_core::Result<Looked>>,
     reply: mpsc::Sender<Response>,
     claim: Arc<AtomicU8>,
     /// The connection the answer goes to, which tells whether its client still waits.
@@ -236,7 +237,6 @@ fn forward(
     let (reply, answer) = mpsc::channel();
     let claim = Arc::new(AtomicU8::new(PENDING));
     let job = Job {
-        looked: command.look(),
         command,
         reply,
         claim: claim.clone(),
@@ -455,22 +455,64 @@ pub fn serve(service: Service, state: Entity<AppState>, cx: &mut App) {
     let state = state.downgrade();
     cx.spawn(async move |cx| {
         while let Some(job) = jobs.next().await {
-            if !job.take() {
-                log::warn!(
-                    "control: left {} undone; nobody waits for its answer any more",
-                    job.command.name()
-                );
+            // Nothing on a disk is looked at for a program that may not have the file copied.
+            let looks = job.command.copies_file()
+                && cx.update(|cx| {
+                    state
+                        .upgrade()
+                        .is_some_and(|state| state.read(cx).allows_cli_changes())
+                });
+            if !looks {
+                do_job(job, None, &state, cx);
                 continue;
             }
-            let response = cx.update(|cx| match state.upgrade() {
-                Some(state) => answer(job.command, job.looked, &state, cx),
-                None => Response::failure(None, Code::Quitting, None),
-            });
-            // The listener is gone only when the app is on its way out.
-            let _ = job.reply.send(response);
+            // Beside this loop, which has to be free again once the listener has answered
+            // `timeout` for a share that is gone.
+            let state = state.clone();
+            cx.spawn(async move |cx| {
+                let looked = look(job.command.clone()).await;
+                do_job(job, looked, &state, cx);
+            })
+            .detach();
         }
     })
     .detach();
+}
+
+/// [`Command::look`] on a thread of its own, as it can take as long as a disk or a share does.
+async fn look(command: Command) -> Option<colab_playground_core::Result<Looked>> {
+    let (found, looked) = oneshot::channel();
+    let looking = thread::Builder::new()
+        .name("control-look".into())
+        .spawn(move || {
+            let _ = found.send(command.look());
+        });
+    if let Err(error) = looking {
+        log::error!("control: could not look at the file to copy: {error}");
+    }
+    looked.await.ok().flatten()
+}
+
+/// Does what `job` asks and answers it, unless nobody waits for that any more.
+fn do_job(
+    job: Job,
+    looked: Option<colab_playground_core::Result<Looked>>,
+    state: &WeakEntity<AppState>,
+    cx: &mut AsyncApp,
+) {
+    if !job.take() {
+        log::warn!(
+            "control: left {} undone; nobody waits for its answer any more",
+            job.command.name()
+        );
+        return;
+    }
+    let response = cx.update(|cx| match state.upgrade() {
+        Some(state) => answer(job.command, looked, &state, cx),
+        None => Response::failure(None, Code::Quitting, None),
+    });
+    // The listener is gone only when the app is on its way out.
+    let _ = job.reply.send(response);
 }
 
 /// Marks the app as on its way out (or back, when restarting into an update failed).
@@ -758,7 +800,6 @@ mod tests {
         let (reply, answer) = mpsc::channel();
         let job = Job {
             command: start(),
-            looked: None,
             reply,
             claim: Arc::new(AtomicU8::new(PENDING)),
             client: None,
@@ -783,7 +824,6 @@ mod tests {
         let server = Arc::new(server);
         let job = || Job {
             command: Command::Start(crate::control::StartArgs::default()),
-            looked: None,
             reply: mpsc::channel().0,
             claim: Arc::new(AtomicU8::new(PENDING)),
             client: Some(server.clone()),

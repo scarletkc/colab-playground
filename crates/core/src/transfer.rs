@@ -8,9 +8,11 @@
 //! place at the destination only once it is whole: a transfer that fails or is cancelled leaves
 //! what was there.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf, is_separator};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
@@ -186,7 +188,13 @@ fn replaces(path: &Path, overwrite: bool) -> Result<Option<u64>> {
     match size_of(path) {
         Ok(_) if !overwrite => Err(problem(ErrorKind::FileExists, path.display())),
         Ok(bytes) => Ok(Some(bytes)),
-        Err(error) if error.is(ErrorKind::FileNotFound) => Ok(None),
+        Err(error) if error.is(ErrorKind::FileNotFound) => {
+            // A link that leads nowhere is something to lose too.
+            match fs::symlink_metadata(path) {
+                Ok(_) => Err(problem(ErrorKind::NotAFile, path.display())),
+                Err(_) => Ok(None),
+            }
+        }
         Err(error) => Err(error),
     }
 }
@@ -266,8 +274,27 @@ pub(crate) fn growing_name(transfer: &str) -> String {
     format!(".{transfer}.part")
 }
 
+/// The files that a backend's downloads are still growing. Quitting the app ends its process
+/// without waiting for them, so whoever quits removes them.
+#[derive(Debug, Default)]
+pub(crate) struct Unfinished(Mutex<BTreeSet<PathBuf>>);
+
+impl Unfinished {
+    fn files(&self) -> MutexGuard<'_, BTreeSet<PathBuf>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn remove_all(&self) {
+        let files = std::mem::take(&mut *self.files());
+        for file in files {
+            let _ = fs::remove_file(file);
+        }
+    }
+}
+
 /// A file on this computer that is being written.
-pub(crate) struct Destination {
+pub(crate) struct Destination<'a> {
+    unfinished: &'a Unfinished,
     path: PathBuf,
     growing: PathBuf,
     /// `None` once it is written.
@@ -277,9 +304,14 @@ pub(crate) struct Destination {
     hash: Sha256,
 }
 
-impl Destination {
+impl Destination<'_> {
     /// `transfer` tells this transfer from any other.
-    pub(crate) fn create(path: &Path, overwrite: bool, transfer: &str) -> Result<Destination> {
+    pub(crate) fn create<'a>(
+        path: &Path,
+        overwrite: bool,
+        transfer: &str,
+        unfinished: &'a Unfinished,
+    ) -> Result<Destination<'a>> {
         replaces(path, overwrite)?;
         let folder = folder_of(path)?;
         let growing = folder.join(growing_name(transfer));
@@ -295,7 +327,9 @@ impl Destination {
         {
             let _ = file.set_permissions(permissions);
         }
+        unfinished.files().insert(growing.clone());
         Ok(Destination {
+            unfinished,
             path: path.to_owned(),
             growing,
             file: Some(file),
@@ -319,11 +353,24 @@ impl Destination {
         // Asked again: a transfer can take long enough for a file to appear there.
         replaces(&self.path, self.overwrite)?;
         let replaced = fs::metadata(&self.path).map(|found| found.permissions());
-        self.file
-            .take()
-            .map_or(Ok(()), |file| file.sync_all())
-            .and_then(|()| fs::rename(&self.growing, &self.path))
-            .map_err(|error| local_error(&self.path, &error))?;
+        let failed = |error| local_error(&self.path, &error);
+        if let Some(file) = self.file.take() {
+            file.sync_all().map_err(failed)?;
+        }
+        // Taking the name fails when something has it, another download included, where a rename
+        // would replace it.
+        if !self.overwrite {
+            File::create_new(&self.path).map_err(|error| match error.kind() {
+                io::ErrorKind::AlreadyExists => problem(ErrorKind::FileExists, self.path.display()),
+                _ => failed(error),
+            })?;
+        }
+        if let Err(error) = fs::rename(&self.growing, &self.path) {
+            if !self.overwrite {
+                let _ = fs::remove_file(&self.path);
+            }
+            return Err(failed(error));
+        }
         self.in_place = true;
         if let Ok(permissions) = replaced {
             let _ = fs::set_permissions(&self.path, permissions);
@@ -332,13 +379,14 @@ impl Destination {
     }
 }
 
-impl Drop for Destination {
+impl Drop for Destination<'_> {
     fn drop(&mut self) {
         // Closed first: Windows keeps an open file.
         self.file = None;
         if !self.in_place {
             let _ = fs::remove_file(&self.growing);
         }
+        self.unfinished.files().remove(&self.growing);
     }
 }
 
@@ -362,8 +410,6 @@ pub(crate) const ENV_OVERWRITE: &str = "CPG_FILE_OVERWRITE";
 pub(crate) const ENV_OFFSET: &str = "CPG_FILE_OFFSET";
 /// The SHA-256 of each part that waits in the folder, in order, separated by commas.
 pub(crate) const ENV_PARTS: &str = "CPG_FILE_PARTS";
-/// `1`: these are the file's last parts, so it takes its place.
-pub(crate) const ENV_LAST: &str = "CPG_FILE_LAST";
 /// What told the file apart when its first parts were read; empty before that.
 pub(crate) const ENV_STAMP: &str = "CPG_FILE_STAMP";
 pub(crate) const ENV_PART_BYTES: &str = "CPG_FILE_PART_BYTES";
@@ -377,8 +423,11 @@ pub(crate) fn part_name(index: usize) -> String {
 /// Resolves an upload's destination and refuses one that cannot be written, before anything is
 /// sent.
 pub(crate) const PREPARE_UPLOAD: &str = r#"import json, os, shutil
-def _cpg_prepare(stage, path, name, size, overwrite):
-    given, path = path, os.path.normpath(path)
+def _cpg_path(given):
+    # A link before ".." leads elsewhere than the text says, so only the disk can tell.
+    return (given.rstrip("/") or "/") if ".." in given.split("/") else os.path.normpath(given)
+def _cpg_prepare(stage, given, name, size, overwrite):
+    path = _cpg_path(given)
     if os.path.isdir(path):
         path = os.path.join(path, name)
     elif given.endswith("/"):
@@ -392,12 +441,10 @@ def _cpg_prepare(stage, path, name, size, overwrite):
         if not overwrite:
             return {"problem": "exists", "path": path}
     os.makedirs(stage, mode=0o700, exist_ok=True)
-    # Another disk is a mounted one, such as Google Drive, whose free space is not known this way.
-    if os.stat(folder).st_dev == os.stat(stage).st_dev:
-        free = shutil.disk_usage(stage).free
-        if free < size:
-            return {"problem": "failed", "path": path,
-                    "detail": "the runtime's disk has %d bytes free, and the file is %d" % (free, size)}
+    free = shutil.disk_usage(stage).free
+    if free < size:
+        return {"problem": "failed", "path": path,
+                "detail": "the runtime's disk has %d bytes free, and the file is %d" % (free, size)}
     return {"path": path}
 try:
     _r = _cpg_prepare(os.environ.pop("CPG_FILE_STAGE"), os.environ.pop("CPG_FILE_PATH"),
@@ -408,40 +455,81 @@ except OSError as _e:
 print("__CPG_RESULT__ " + json.dumps(_r))
 "#;
 
-/// Adds the parts that wait in the transfer's folder to the growing copy beside the destination,
-/// and puts it in its place after the last ones.
-pub(crate) const APPEND_UPLOAD: &str = r#"import hashlib, json, os, shutil
-def _cpg_append(stage, path, offset, size, parts, last, overwrite):
-    growing = os.path.join(os.path.dirname(path), "." + os.path.basename(stage) + ".part")
-    with open(growing, "r+b" if offset else "wb") as out:
-        if out.seek(0, 2) < offset:
-            return {"problem": "failed", "detail": "the copy on the runtime lost what was sent before"}
-        out.seek(offset)
-        out.truncate()
+/// Adds the parts that wait in the transfer's folder to the file that grows there. Nothing grows
+/// beside the destination: a transfer that the app can no longer clean up after, as when the
+/// account was switched, would leave it there, and in Google Drive for good.
+pub(crate) const APPEND_UPLOAD: &str = r#"import hashlib, json, os
+def _cpg_append(stage, offset, parts):
+    with open(os.path.join(stage, "whole"), "r+b" if offset else "wb") as whole:
+        if whole.seek(0, 2) < offset:
+            return {"problem": "failed", "detail": "the runtime lost what was sent before"}
+        whole.seek(offset)
+        whole.truncate()
         for i, digest in enumerate(parts):
             with open(os.path.join(stage, "part-%d" % i), "rb") as part:
                 data = part.read()
             if hashlib.sha256(data).hexdigest() != digest:
                 return {"problem": "failed", "detail": "a part arrived damaged"}
-            out.write(data)
-        written = out.tell()
-    if last:
-        if written != size:
-            return {"problem": "failed", "detail": "%d of %d bytes arrived" % (written, size)}
-        if os.path.lexists(path):
-            if not os.path.isfile(path):
-                return {"problem": "not_a_file", "path": path}
-            if not overwrite:
-                return {"problem": "exists", "path": path}
-            shutil.copymode(path, growing)
-        os.replace(growing, path)
-        shutil.rmtree(stage, ignore_errors=True)
+            whole.write(data)
     return {}
 try:
-    _r = _cpg_append(os.environ.pop("CPG_FILE_STAGE"), os.environ.pop("CPG_FILE_PATH"),
-                     int(os.environ.pop("CPG_FILE_OFFSET")), int(os.environ.pop("CPG_FILE_SIZE")),
-                     [p for p in os.environ.pop("CPG_FILE_PARTS").split(",") if p],
-                     os.environ.pop("CPG_FILE_LAST") == "1", os.environ.pop("CPG_FILE_OVERWRITE") == "1")
+    _r = _cpg_append(os.environ.pop("CPG_FILE_STAGE"), int(os.environ.pop("CPG_FILE_OFFSET")),
+                     [p for p in os.environ.pop("CPG_FILE_PARTS").split(",") if p])
+except OSError as _e:
+    _r = {"problem": "failed", "detail": str(_e)}
+print("__CPG_RESULT__ " + json.dumps(_r))
+"#;
+
+/// Puts the whole file in its place, in one step also where that is on another disk. Without
+/// `CPG_FILE_OVERWRITE` the name is claimed first, which fails when something has it: what came
+/// there since the last look is not replaced.
+pub(crate) const PLACE_UPLOAD: &str = r#"import json, os, shutil
+def _cpg_place(stage, path, size, overwrite):
+    whole, folder = os.path.join(stage, "whole"), os.path.dirname(path)
+    if os.path.getsize(whole) != size:
+        return {"problem": "failed", "detail": "%d of %d bytes arrived" % (os.path.getsize(whole), size)}
+    there = os.path.lexists(path)
+    if there and not os.path.isfile(path):
+        return {"problem": "not_a_file", "path": path}
+    if there and not overwrite:
+        return {"problem": "exists", "path": path}
+    ready, left = whole, []
+    try:
+        if os.stat(folder).st_dev != os.stat(stage).st_dev:
+            ready = os.path.join(folder, "." + os.path.basename(stage) + ".part")
+            fd = os.open(ready, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            left.append(ready)
+            with open(whole, "rb") as source, os.fdopen(fd, "wb") as copy:
+                while True:
+                    data = source.read(64 * 1024 * 1024)
+                    if not data:
+                        break
+                    copy.write(data)
+                    # `colab exec` gives up on code that prints nothing for long.
+                    print("%d of %d bytes" % (copy.tell(), size), flush=True)
+        try:
+            shutil.copymode(path if there else whole, ready)
+        except OSError:
+            pass  # not every mounted disk keeps modes
+        if not overwrite:
+            try:
+                os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            except FileExistsError:
+                return {"problem": "exists", "path": path}
+            left.append(path)
+        os.replace(ready, path)
+        left = []
+    finally:
+        for file in left:
+            try:
+                os.remove(file)
+            except OSError:
+                pass
+    shutil.rmtree(stage, ignore_errors=True)
+    return {}
+try:
+    _r = _cpg_place(os.environ.pop("CPG_FILE_STAGE"), os.environ.pop("CPG_FILE_PATH"),
+                    int(os.environ.pop("CPG_FILE_SIZE")), os.environ.pop("CPG_FILE_OVERWRITE") == "1")
 except OSError as _e:
     _r = {"problem": "failed", "detail": str(_e)}
 print("__CPG_RESULT__ " + json.dumps(_r))
@@ -451,11 +539,14 @@ print("__CPG_RESULT__ " + json.dumps(_r))
 /// may be written to meanwhile, as a log is; one that takes several must stay as it was, or the
 /// copy would be of no version of it.
 pub(crate) const STAGE_DOWNLOAD: &str = r#"import hashlib, json, os, stat
+def _cpg_path(given):
+    # A link before ".." leads elsewhere than the text says, so only the disk can tell.
+    return (given.rstrip("/") or "/") if ".." in given.split("/") else os.path.normpath(given)
 def _cpg_stage(stage, path, offset, stamp, part_bytes, most):
     def look():
         st = os.stat(path)
         return st, "%d-%d-%d" % (st.st_ino, st.st_size, st.st_mtime_ns)
-    path = os.path.normpath(path)
+    path = _cpg_path(path)
     try:
         st, now = look()
     except (FileNotFoundError, NotADirectoryError):
@@ -488,17 +579,9 @@ except OSError as _e:
 print("__CPG_RESULT__ " + json.dumps(_r))
 "#;
 
-/// Removes what a transfer left on the runtime: its folder, and the growing copy beside
-/// `CPG_FILE_PATH` (empty: none).
+/// Removes what a transfer left on the runtime.
 pub(crate) const DISCARD: &str = r#"import json, os, shutil
-def _cpg_discard(stage, path):
-    shutil.rmtree(stage, ignore_errors=True)
-    if path:
-        try:
-            os.remove(os.path.join(os.path.dirname(path), "." + os.path.basename(stage) + ".part"))
-        except OSError:
-            pass
-_cpg_discard(os.environ.pop("CPG_FILE_STAGE"), os.environ.pop("CPG_FILE_PATH"))
+shutil.rmtree(os.environ.pop("CPG_FILE_STAGE"), ignore_errors=True)
 print("__CPG_RESULT__ " + json.dumps({}))
 "#;
 
@@ -791,8 +874,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("out.bin");
         let left = || fs::read_dir(dir.path()).unwrap().count();
+        let unfinished = Unfinished::default();
+        let create = |path: &Path, overwrite, transfer| {
+            Destination::create(path, overwrite, transfer, &unfinished)
+        };
 
-        let mut copy = Destination::create(&path, false, "t1").unwrap();
+        let mut copy = create(&path, false, "t1").unwrap();
         copy.write(b"ab").unwrap();
         copy.write(b"cd").unwrap();
         assert!(!path.exists());
@@ -800,27 +887,61 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"abcd");
         assert_eq!(left(), 1);
 
-        let refused = Destination::create(&path, false, "t2").err().unwrap();
+        let refused = create(&path, false, "t2").err().unwrap();
         assert!(refused.is(ErrorKind::FileExists));
-        let mut dropped = Destination::create(&path, true, "t3").unwrap();
+        let mut dropped = create(&path, true, "t3").unwrap();
         dropped.write(b"half").unwrap();
         drop(dropped);
         assert_eq!(fs::read(&path).unwrap(), b"abcd", "a failure leaves it");
         assert_eq!(left(), 1, "and nothing beside it");
-        let mut replaced = Destination::create(&path, true, "t4").unwrap();
+        let mut replaced = create(&path, true, "t4").unwrap();
         replaced.write(b"new").unwrap();
         replaced.finish().unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"new");
 
         let other = dir.path().join("late.bin");
-        let late = Destination::create(&other, false, "t5").unwrap();
+        let late = create(&other, false, "t5").unwrap();
         fs::write(&other, b"someone else's").unwrap();
         assert!(late.finish().unwrap_err().is(ErrorKind::FileExists));
         assert_eq!(fs::read(&other).unwrap(), b"someone else's");
 
-        let nowhere = Destination::create(&dir.path().join("no/x"), false, "t6");
+        // Neither of two downloads that both found the name free replaces the other's file.
+        let twice = dir.path().join("twice.bin");
+        let (first, second) = (create(&twice, false, "t8"), create(&twice, false, "t9"));
+        first.unwrap().finish().unwrap();
+        assert!(
+            second
+                .unwrap()
+                .finish()
+                .unwrap_err()
+                .is(ErrorKind::FileExists)
+        );
+
+        // A quit waits for no download, and leaves none of its own files.
+        let before = left();
+        let mut growing = create(&dir.path().join("quit.bin"), false, "t10").unwrap();
+        growing.write(b"half").unwrap();
+        assert_eq!(left(), before + 1);
+        unfinished.remove_all();
+        assert_eq!(left(), before);
+        assert!(growing.finish().is_err());
+        assert_eq!(left(), before);
+
+        let nowhere = create(&dir.path().join("no/x"), false, "t6");
         assert!(nowhere.err().unwrap().is(ErrorKind::FileNotFound));
-        let folder = Destination::create(dir.path(), true, "t7");
+        let folder = create(dir.path(), true, "t7");
         assert!(folder.err().unwrap().is(ErrorKind::NotAFile));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_leads_nowhere_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(dir.path().join("none"), &link).unwrap();
+        for overwrite in [false, true] {
+            let refused = replaces(&link, overwrite).unwrap_err();
+            assert!(refused.is(ErrorKind::NotAFile), "{refused:?}");
+        }
     }
 }

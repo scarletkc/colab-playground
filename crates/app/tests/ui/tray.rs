@@ -222,7 +222,7 @@ fn a_second_launch_opens_the_closed_window(cx: &mut TestAppContext) {
     let state = app.state.clone();
     let answer = app
         .cx
-        .update(|_, cx| control::answer(Command::Activate, &state, cx));
+        .update(|_, cx| control::answer(Command::Activate, None, &state, cx));
     assert!(answer.ok);
     app.settle();
     assert_eq!(window_count(&mut app), windows + 1);
@@ -230,7 +230,7 @@ fn a_second_launch_opens_the_closed_window(cx: &mut TestAppContext) {
 
     let state = app.state.clone();
     app.cx
-        .update(|_, cx| control::answer(Command::Activate, &state, cx));
+        .update(|_, cx| control::answer(Command::Activate, None, &state, cx));
     app.settle();
     assert_eq!(
         window_count(&mut app),

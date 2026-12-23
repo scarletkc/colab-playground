@@ -776,6 +776,10 @@ impl Backend for RealBackend {
         self.inner.transfer_file(target, file, &events, cancel)
     }
 
+    fn remove_unfinished_downloads(&self) {
+        self.inner.unfinished.remove_all();
+    }
+
     fn run_plugin(
         &self,
         spec: PluginRunSpec,

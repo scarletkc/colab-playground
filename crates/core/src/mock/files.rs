@@ -103,7 +103,11 @@ impl MockBackend {
                 }
                 let sha256 = source.finish()?;
                 cancel.commit()?;
-                self.w()
+                let mut world = self.w();
+                if !file.overwrite && world.file(&target.endpoint, &remote).is_some() {
+                    return problem(ErrorKind::FileExists, &remote);
+                }
+                world
                     .files
                     .insert((target.endpoint.clone(), remote.clone()), whole);
                 Ok(TransferOutcome {
@@ -114,7 +118,8 @@ impl MockBackend {
             }
             Direction::Download => {
                 let id = crate::backend::make_run_id("mock-file");
-                let mut copy = Destination::create(&file.local, file.overwrite, &id)?;
+                let mut copy =
+                    Destination::create(&file.local, file.overwrite, &id, &self.unfinished)?;
                 step()?;
                 if is_folder(&remote) {
                     return problem(ErrorKind::NotAFile, &remote);

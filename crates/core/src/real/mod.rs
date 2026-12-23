@@ -38,6 +38,7 @@ use crate::paths::{DataLayout, HostPath};
 use crate::plugins::{PluginStore, clear_staging};
 use crate::provision;
 use crate::sessions::{Ledger, StopReason, TrackedSession};
+use crate::transfer::Unfinished;
 use crate::tunnel::TunnelManager;
 use crate::usage::AccountUsage;
 use crate::watchdog;
@@ -114,6 +115,7 @@ struct Inner {
     keepalive: HostKeepalive,
     /// Runs connecting Google Drive that wait for the user's consent.
     drive_consents: drive::Consents,
+    unfinished: Unfinished,
 }
 
 #[derive(Clone)]
@@ -172,6 +174,7 @@ impl RealBackend {
                 tunnels: TunnelManager::new(),
                 login_active: AtomicBool::new(false),
                 drive_consents: drive::Consents::default(),
+                unfinished: Unfinished::default(),
             }),
         })
     }

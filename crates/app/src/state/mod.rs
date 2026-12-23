@@ -708,6 +708,9 @@ impl AppState {
 impl Drop for AppState {
     fn drop(&mut self) {
         self.ops.cancel_all();
+        if let Ok(backend) = &self.backend {
+            backend.remove_unfinished_downloads();
+        }
         // Quitting mid sign-in: give the previous credential back before the process ends.
         if let Some(flow) = self.login_flow.take()
             && let Err(error) = flow.cancel()
