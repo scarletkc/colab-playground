@@ -1086,7 +1086,7 @@ pub(super) const MESSAGES: Messages = &[
     (SECOND_COPY_TITLE, "「應用程式」檔案夾裡還有另一個副本"),
     (
         SECOND_COPY_REPLACE,
-        "目前執行的是 {current} 版，不在「應用程式」檔案夾中；{path} 仍是 {installed} 版。如果只想保留目前的版本，請結束這兩個副本，在 Finder 中將這個 Colab Playground 移到「應用程式」檔案夾，並選擇「取代」。",
+        "目前執行的是 {current} 版，不在「應用程式」檔案夾中；{path} 仍是 {installed} 版。如果只想保留目前的版本，請結束這兩個副本，將上述已安裝的副本丟到垃圾桶，再將這個 Colab Playground 移到「應用程式」檔案夾。",
     ),
     (
         SECOND_COPY_USE_INSTALLED,

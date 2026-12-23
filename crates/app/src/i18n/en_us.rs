@@ -1249,7 +1249,7 @@ pub(super) const MESSAGES: Messages = &[
     (SECOND_COPY_TITLE, "Another copy is in Applications"),
     (
         SECOND_COPY_REPLACE,
-        "This is version {current}, opened from outside Applications. Version {installed} is still at {path}. To keep only this one, quit both, move this Colab Playground to Applications in Finder and choose Replace.",
+        "This is version {current}, opened from outside Applications. Version {installed} is still at {path}. To keep only this one, quit both, move that copy to the Trash, then move this Colab Playground to Applications.",
     ),
     (
         SECOND_COPY_USE_INSTALLED,

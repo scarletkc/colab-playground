@@ -1345,7 +1345,7 @@ pub(super) const MESSAGES: Messages = &[
     ),
     (
         SECOND_COPY_REPLACE,
-        "実行中のバージョン {current} は「アプリケーション」の外から開かれています。{path} にはバージョン {installed} が残っています。こちらだけを残すには、両方を終了し、Finder でこの Colab Playground を「アプリケーション」に移動して「置き換える」を選んでください。",
+        "実行中のバージョン {current} は「アプリケーション」の外から開かれています。{path} にはバージョン {installed} が残っています。こちらだけを残すには、両方を終了し、そのコピーをゴミ箱に入れてから、この Colab Playground を「アプリケーション」に移動してください。",
     ),
     (
         SECOND_COPY_USE_INSTALLED,

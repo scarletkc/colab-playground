@@ -1063,7 +1063,7 @@ pub(super) const MESSAGES: Messages = &[
     (SECOND_COPY_TITLE, "“应用程序”文件夹里还有另一个副本"),
     (
         SECOND_COPY_REPLACE,
-        "当前运行的是 {current} 版，不在“应用程序”文件夹中；{path} 仍是 {installed} 版。如果只想保留当前版本，请退出这两个副本，在访达中将此 Colab Playground 移到“应用程序”文件夹，并选择“替换”。",
+        "当前运行的是 {current} 版，不在“应用程序”文件夹中；{path} 仍是 {installed} 版。如果只想保留当前版本，请退出这两个副本，将上述已安装的副本移到废纸篓，再将此 Colab Playground 移到“应用程序”文件夹。",
     ),
     (
         SECOND_COPY_USE_INSTALLED,
