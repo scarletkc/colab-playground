@@ -495,11 +495,15 @@ print("__CPG_RESULT__ " + json.dumps(_r))
 /// Its folder goes only once the file is in its place. A call after an answer that got lost knows
 /// by that, and by what the file there holds: something else may have emptied `/tmp`.
 pub(crate) const PLACE_UPLOAD: &str = r#"import hashlib, json, os, shutil
+def _cpg_at(bytes):
+    # `colab exec` gives up on code that prints nothing for long.
+    print("at byte %d" % bytes, flush=True)
 def _cpg_sha256(path):
     digest = hashlib.sha256()
     with open(path, "rb") as file:
         for data in iter(lambda: file.read(64 * 1024 * 1024), b""):
             digest.update(data)
+            _cpg_at(file.tell())
     return digest.hexdigest()
 def _cpg_place(stage, path, size, sha256, overwrite):
     if not os.path.isdir(stage) and os.path.isfile(path) and _cpg_sha256(path) == sha256:
@@ -524,8 +528,7 @@ def _cpg_place(stage, path, size, sha256, overwrite):
                     if not data:
                         break
                     copy.write(data)
-                    # `colab exec` gives up on code that prints nothing for long.
-                    print("%d of %d bytes" % (copy.tell(), size), flush=True)
+                    _cpg_at(copy.tell())
         try:
             shutil.copymode(path if there else whole, ready)
         except OSError:
