@@ -121,12 +121,12 @@ The app checks GitHub for a newer release, and installs it when you ask.
 ## Behind a proxy on Linux
 
 The app, the Colab CLI and `git` use the proxy that the environment names (`http_proxy`,
-`https_proxy`, `no_proxy`), also when your login profile sets it for the CLI and `git`.
+`https_proxy`, `no_proxy`). One that only your login profile sets reaches the CLI alone.
 
-When it names none, they use the one set in GNOME under Settings → Network → Proxy → Manual, with
-its list of ignored hosts. Turning that proxy on, off or to another address counts from the next
-command or request; the app need not be restarted. To keep the app off GNOME's proxy, start it
-with `https_proxy=` set to nothing.
+When neither names one, all three use the proxy set in GNOME under Settings → Network → Proxy →
+Manual, with its list of ignored hosts. Turning that proxy on, off or to another address counts
+from the next command or request; the app need not be restarted. To keep the app off GNOME's
+proxy, start it with `https_proxy=` set to nothing.
 
 GNOME's automatic configuration (a PAC address) and a SOCKS proxy without an HTTP one are not
 used: name an HTTP proxy in the environment instead.

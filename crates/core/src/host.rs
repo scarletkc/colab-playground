@@ -767,7 +767,6 @@ pub(crate) fn run_local_program(
 
 /// The variables that make a program use the desktop's proxy. Empty when the caller sets `HOME`:
 /// it runs the program apart from the user's own settings.
-#[cfg(target_os = "linux")]
 fn desktop_proxy_env(env: &[(String, String)]) -> Vec<(String, String)> {
     if env.iter().any(|(k, _)| k == "HOME") {
         return Vec::new();
@@ -775,26 +774,21 @@ fn desktop_proxy_env(env: &[(String, String)]) -> Vec<(String, String)> {
     crate::proxy::desktop_proxy().map_or_else(Vec::new, |proxy| proxy.env())
 }
 
-#[cfg(not(target_os = "linux"))]
-fn desktop_proxy_env(_: &[(String, String)]) -> Vec<(String, String)> {
-    Vec::new()
-}
-
 /// The first of `names` that the user's environment sets, in the login profile or for this
 /// process.
-#[cfg(target_os = "linux")]
 pub(crate) fn login_env_var(names: &[&str]) -> Option<String> {
-    let profile = local_login_env_delta()
+    #[cfg(unix)]
+    if let Some((_, v)) = local_login_env_delta()
         .set
         .iter()
         .find(|(k, _)| names.contains(&k.as_str()))
-        .map(|(_, v)| v.clone());
-    profile.or_else(|| {
-        names
-            .iter()
-            .find_map(std::env::var_os)
-            .map(|v| v.to_string_lossy().into_owned())
-    })
+    {
+        return Some(v.clone());
+    }
+    names
+        .iter()
+        .find_map(std::env::var_os)
+        .map(|v| v.to_string_lossy().into_owned())
 }
 
 pub(crate) enum ConfiguredProbe {

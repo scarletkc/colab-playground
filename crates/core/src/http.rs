@@ -88,7 +88,6 @@ impl Default for UreqClient {
 #[cfg(feature = "http")]
 fn get(agent: &ureq::Agent, url: &str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
     let req = agent.get(url);
-    #[cfg(target_os = "linux")]
     if let Some(proxy) = crate::proxy::desktop_proxy().and_then(|proxy| proxy.for_url(url)) {
         return req.config().proxy(Some(proxy)).build();
     }

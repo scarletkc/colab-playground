@@ -5,7 +5,7 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use crate::clock::CancelToken;
-use crate::host::{login_env_var, run_local_program};
+use crate::host::{Platform, login_env_var, run_local_program};
 use crate::http::encode_query;
 
 /// Whatever one of these holds is the user's own choice, even nothing at all.
@@ -50,6 +50,9 @@ pub(crate) struct DesktopProxy {
 /// The proxy to use because the user's environment names none. Read anew each time: the app
 /// stays open in the tray while proxy programs turn this setting on and off.
 pub(crate) fn desktop_proxy() -> Option<DesktopProxy> {
+    if Platform::current() != Some(Platform::Linux) {
+        return None;
+    }
     // GLib's own test for a desktop that keeps its proxy in these settings; elsewhere they can
     // hold a value that nothing uses.
     if !std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|names| names.contains("GNOME")) {
