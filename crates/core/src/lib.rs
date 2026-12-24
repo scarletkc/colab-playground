@@ -23,6 +23,8 @@ pub mod outside;
 pub mod paths;
 pub mod plugins;
 pub mod provision;
+#[cfg(target_os = "linux")]
+mod proxy;
 pub mod quant;
 pub mod real;
 pub mod sessions;

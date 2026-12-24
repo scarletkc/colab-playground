@@ -118,6 +118,19 @@ The app checks GitHub for a newer release, and installs it when you ask.
   (`colab`, package `google-colab-cli`) or `uv` / `python3` to install it. Installing plugins from
   a Git URL uses the `git` of the computer running the app (Git for Windows on Windows).
 
+## Behind a proxy on Linux
+
+The app, the Colab CLI and `git` use the proxy that the environment names (`http_proxy`,
+`https_proxy`, `no_proxy`), also when your login profile sets it for the CLI and `git`.
+
+When it names none, they use the one set in GNOME under Settings → Network → Proxy → Manual, with
+its list of ignored hosts. Turning that proxy on, off or to another address counts from the next
+command or request; the app need not be restarted. To keep the app off GNOME's proxy, start it
+with `https_proxy=` set to nothing.
+
+GNOME's automatic configuration (a PAC address) and a SOCKS proxy without an HTTP one are not
+used: name an HTTP proxy in the environment instead.
+
 ## Build and run
 
 ```sh
