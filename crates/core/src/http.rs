@@ -86,9 +86,18 @@ impl Default for UreqClient {
 }
 
 #[cfg(feature = "http")]
+fn get(agent: &ureq::Agent, url: &str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
+    let req = agent.get(url);
+    if let Some(proxy) = crate::proxy::desktop_proxy().and_then(|proxy| proxy.for_url(url)) {
+        return req.config().proxy(Some(proxy)).build();
+    }
+    req
+}
+
+#[cfg(feature = "http")]
 impl HttpClient for UreqClient {
     fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpResponse> {
-        let mut req = self.agent.get(url);
+        let mut req = get(&self.agent, url);
         for (k, v) in headers {
             req = req.header(*k, *v);
         }
@@ -112,7 +121,7 @@ impl HttpClient for UreqClient {
     }
 
     fn get_stream(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpStream> {
-        let mut req = self.download.get(url);
+        let mut req = get(&self.download, url);
         for (k, v) in headers {
             req = req.header(*k, *v);
         }

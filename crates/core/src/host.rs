@@ -514,8 +514,6 @@ impl Host {
                 Error::new(ErrorKind::Unsupported).detail("WSL is only available on Windows")
             );
         }
-        // Only the unix login-environment step below changes inv.
-        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut inv = self.invocation(&req, true)?;
         #[cfg(unix)]
         if matches!(self, Host::Local)
@@ -532,6 +530,11 @@ impl Host {
                 merged.extend(inv.env);
                 inv.env = merged;
             }
+        }
+        if matches!(self, Host::Local) {
+            let mut env = desktop_proxy_env(&req.env);
+            env.append(&mut inv.env);
+            inv.env = env;
         }
         let (stdin_cfg, initial) = match req.stdin {
             StdinMode::Null => (Stdio::null(), None),
@@ -580,23 +583,9 @@ impl Host {
             return Err(Error::new(ErrorKind::Unsupported)
                 .detail("run_program runs on the local machine only"));
         }
-        let inv = Invocation {
-            program: program.to_owned(),
-            args: args.to_vec(),
-            env: env.to_vec(),
-            env_remove: Vec::new(),
-            no_window: cfg!(windows),
-            process_group: false,
-        };
-        let child = spawn_invocation(&inv, Stdio::null()).map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => {
-                Error::new(ErrorKind::NotInstalled).with("program", program)
-            }
-            _ => Error::from(e),
-        })?;
-        let mut child = HostChild::start(Host::Local, child, None, false, None);
-        child.direct = true;
-        collect(&mut child, timeout, cancel, &mut |_| LineAction::Continue)
+        let mut all = desktop_proxy_env(env);
+        all.extend_from_slice(env);
+        run_local_program(program, args, all, cancel, timeout)
     }
 
     /// Starts `program` on the local machine and leaves it running on its own: nothing is
@@ -748,6 +737,58 @@ impl Host {
         }
         Ok((report, true))
     }
+}
+
+pub(crate) fn run_local_program(
+    program: &str,
+    args: &[String],
+    env: Vec<(String, String)>,
+    cancel: &CancelToken,
+    timeout: Option<Duration>,
+) -> Result<ScriptOutput> {
+    let inv = Invocation {
+        program: program.to_owned(),
+        args: args.to_vec(),
+        env,
+        env_remove: Vec::new(),
+        no_window: cfg!(windows),
+        process_group: false,
+    };
+    let child = spawn_invocation(&inv, Stdio::null()).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => {
+            Error::new(ErrorKind::NotInstalled).with("program", program)
+        }
+        _ => Error::from(e),
+    })?;
+    let mut child = HostChild::start(Host::Local, child, None, false, None);
+    child.direct = true;
+    collect(&mut child, timeout, cancel, &mut |_| LineAction::Continue)
+}
+
+/// The variables that make a program use the desktop's proxy. Empty when the caller sets `HOME`:
+/// it runs the program apart from the user's own settings.
+fn desktop_proxy_env(env: &[(String, String)]) -> Vec<(String, String)> {
+    if env.iter().any(|(k, _)| k == "HOME") {
+        return Vec::new();
+    }
+    crate::proxy::desktop_proxy().map_or_else(Vec::new, |proxy| proxy.env())
+}
+
+/// The first of `names` that the user's environment sets, in the login profile or for this
+/// process.
+pub(crate) fn login_env_var(names: &[&str]) -> Option<String> {
+    #[cfg(unix)]
+    if let Some((_, v)) = local_login_env_delta()
+        .set
+        .iter()
+        .find(|(k, _)| names.contains(&k.as_str()))
+    {
+        return Some(v.clone());
+    }
+    names
+        .iter()
+        .find_map(std::env::var_os)
+        .map(|v| v.to_string_lossy().into_owned())
 }
 
 pub(crate) enum ConfiguredProbe {

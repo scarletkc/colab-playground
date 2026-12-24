@@ -23,6 +23,7 @@ pub mod outside;
 pub mod paths;
 pub mod plugins;
 pub mod provision;
+mod proxy;
 pub mod quant;
 pub mod real;
 pub mod sessions;
