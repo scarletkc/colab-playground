@@ -93,11 +93,7 @@ impl AppState {
             && self.uses_windows_cli() != colab.as_deref().is_some_and(Host::is_windows_executable)
         {
             // Switching keyrings would leave the old account's spending limits unwatched.
-            if self
-                .runtimes()
-                .ready()
-                .is_some_and(|view| view.runtimes.iter().any(|r| r.managed))
-            {
+            if self.has_managed_runtimes() {
                 self.warn_host_paths(keys::HOST_RUNNING, cx);
                 return;
             }
