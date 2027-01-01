@@ -287,7 +287,7 @@ pub(super) const MESSAGES: Messages = &[
     (STEP_WSL_DONE, "{distro} を使用します。"),
     (
         STEP_WSL_TODO,
-        "Colab CLI は WSL 内で動作します。WSL と Linux ディストリビューションをインストールしてから、再確認してください。",
+        "設定で Windows 版 colab.exe のフルパスを指定するか、WSL に Linux ディストリビューションをインストールしてください。",
     ),
     (STEP_SHELL_TITLE, "シェル ツール"),
     (STEP_SHELL_DONE, "bash と ssh を利用できます。"),
@@ -588,6 +588,10 @@ pub(super) const MESSAGES: Messages = &[
     (
         HOST_MOCK_NOTE,
         "デモデータでは、これらの設定は使用されません。",
+    ),
+    (
+        HOST_RUNNING,
+        "Windows と WSL を切り替える前に、このアプリで起動したランタイムを停止してください。",
     ),
     (HOST_BUSY, "現在のタスクが終わるまでお待ちください。"),
     // Errors

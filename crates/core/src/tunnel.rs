@@ -30,7 +30,7 @@ use crate::accounts::AccountId;
 use crate::cli::{AUTH_PROMPT_MARKER, RESERVED_VM_PORT};
 use crate::clock::{CancelToken, Clock};
 use crate::error::{Error, ErrorKind, Result};
-use crate::host::{Host, HostChild, ScriptRequest, shell_quote, tail};
+use crate::host::{Host, HostChild, ScriptRequest, shell_quote, tail, windows_openssh};
 use crate::hostfs::HostFs;
 use crate::http::{local_http_status, local_port_in_use, local_port_open};
 use crate::paths::HostPath;
@@ -141,45 +141,75 @@ pub(crate) const PYTHON_LOADER: &str = "import sys,base64;exec(base64.b64decode(
 
 /// `colab --config <state> ssh --proxy-mode -s <name>` under [`PROXY_GUARD_PY`], run by `python`
 /// (the CLI's interpreter), as a shell string for OpenSSH's `ProxyCommand` (which expands `%`
-/// tokens in it, then always runs it through a shell). `-P` keeps the working directory out of
+/// tokens in it, then runs it through a shell on unix). `-P` keeps the working directory out of
 /// the module path, as running the `colab` script does.
 pub fn proxy_command(python: &str, state_file: &HostPath, session: &str) -> String {
+    proxy_with_quote(python, state_file, session, shell_quote)
+}
+
+fn proxy_with_quote(
+    python: &str,
+    state_file: &HostPath,
+    session: &str,
+    quote: fn(&str) -> String,
+) -> String {
     format!(
         "{} -P -c {} {} --config {} ssh --proxy-mode -s {}",
-        shell_quote(python),
-        shell_quote(PYTHON_LOADER),
+        quote(python),
+        quote(PYTHON_LOADER),
         B64.encode(PROXY_GUARD_PY),
-        shell_quote(state_file.as_str()),
-        shell_quote(session)
+        quote(state_file.as_str()),
+        quote(session)
     )
     .replace('%', "%%")
 }
 
 pub fn ssh_args(python: &str, state_file: &HostPath, spec: &TunnelSpec) -> Result<Vec<String>> {
+    ssh_args_for(python, state_file, spec, false)
+}
+
+fn ssh_args_for(
+    python: &str,
+    state_file: &HostPath,
+    spec: &TunnelSpec,
+    native: bool,
+) -> Result<Vec<String>> {
     spec.validate()?;
+    let null = if native { "NUL" } else { "/dev/null" };
+    let proxy = if native {
+        // Windows OpenSSH passes the command to CreateProcess without a shell.
+        if [python, state_file.as_str()]
+            .iter()
+            .any(|s| s.contains(['"', '\r', '\n']))
+        {
+            return Err(Error::invalid("path", "invalid Windows path"));
+        }
+        proxy_with_quote(python, state_file, &spec.session, |s| {
+            format!(r#""{}""#, s.replace('\\', "/"))
+        })
+    } else {
+        proxy_command(python, state_file, &spec.session)
+    };
     let opt = |s: &str| ["-o".to_owned(), s.to_owned()];
     let mut args = vec![
         "-N".to_owned(),
         "-T".to_owned(),
         "-F".to_owned(),
-        "/dev/null".to_owned(),
+        null.to_owned(),
     ];
     for o in [
         "ExitOnForwardFailure=yes",
         "ServerAliveInterval=30",
         "ServerAliveCountMax=3",
         "StrictHostKeyChecking=no",
-        "UserKnownHostsFile=/dev/null",
+        &format!("UserKnownHostsFile={null}"),
         "LogLevel=ERROR",
         "BatchMode=yes",
         "ConnectTimeout=60",
     ] {
         args.extend(opt(o));
     }
-    args.extend(opt(&format!(
-        "ProxyCommand={}",
-        proxy_command(python, state_file, &spec.session)
-    )));
+    args.extend(opt(&format!("ProxyCommand={proxy}")));
     args.push("-L".into());
     args.push(format!(
         "127.0.0.1:{}:127.0.0.1:{}",
@@ -381,35 +411,55 @@ fn decide_after_exit(
     Ok(backoff(counters.attempt))
 }
 
+fn prepare_ssh(ctx: &TunnelCtx, spec: &TunnelSpec, stop: &CancelToken) -> Result<ScriptRequest> {
+    let native = ctx.host.is_windows_local();
+    let mut req = if native {
+        ScriptRequest::program(windows_openssh("ssh")?)
+    } else {
+        ScriptRequest::new(RUN_SSH).stdin_pipe()
+    };
+    req.args = ssh_args_for(&ctx.python, &ctx.state_file, spec, native)?;
+    req.env = ctx.base_env.clone();
+    let mut key = if native {
+        let dir = dirs::home_dir()
+            .ok_or_else(|| Error::new(ErrorKind::Io).detail("no home directory"))?
+            .join(".ssh");
+        let path = dir.join("id_ed25519");
+        let public = path.with_extension("pub");
+        if public.is_file() || dir.join("id_ecdsa.pub").is_file() {
+            return Ok(req);
+        }
+        if path.try_exists()? || path.is_symlink() || public.is_symlink() {
+            return Err(Error::new(ErrorKind::Io).detail("refusing to overwrite id_ed25519"));
+        }
+        let keygen = windows_openssh("ssh-keygen")?;
+        std::fs::create_dir_all(dir)?;
+        ScriptRequest::program(keygen)
+            .args(["-q", "-t", "ed25519", "-N", ""])
+            .args(["-C", "colab-playground", "-f"])
+            .arg(path.to_string_lossy())
+    } else {
+        ScriptRequest::new(ENSURE_KEY_SCRIPT)
+    };
+    key.env = ctx.base_env.clone();
+    let out = ctx
+        .host
+        .run_quiet(key.timeout(Duration::from_secs(60)), stop)?;
+    if out.success() {
+        Ok(req)
+    } else if out.code == Some(4) && !native {
+        Err(Error::new(ErrorKind::NotInstalled).with("program", "ssh-keygen"))
+    } else {
+        Err(Error::new(ErrorKind::Other)
+            .detail(format!("ssh key setup: {}", tail(&out.stderr, 300))))
+    }
+}
+
 fn run(ctx: TunnelCtx, spec: TunnelSpec, stop: CancelToken, shared: Arc<Shared>) {
     let fs = HostFs::new(&ctx.host, &ctx.base_env);
-    let key = ScriptRequest {
-        env: ctx.base_env.clone(),
-        ..ScriptRequest::new(ENSURE_KEY_SCRIPT)
-    };
-    match ctx
-        .host
-        .run_quiet(key.timeout(Duration::from_secs(60)), &stop)
-    {
-        Ok(out) if out.success() => {}
-        Ok(out) if out.code == Some(4) => {
-            return fail(
-                &shared,
-                Error::new(ErrorKind::NotInstalled).with("program", "ssh-keygen"),
-            );
-        }
-        Ok(out) => {
-            return fail(
-                &shared,
-                Error::new(ErrorKind::Other)
-                    .detail(format!("ssh key setup: {}", tail(&out.stderr, 300))),
-            );
-        }
+    let req = match prepare_ssh(&ctx, &spec, &stop) {
+        Ok(req) => req,
         Err(e) if e.kind == ErrorKind::Cancelled => return shared.set(TunnelState::Stopped),
-        Err(e) => return fail(&shared, e),
-    }
-    let args = match ssh_args(&ctx.python, &ctx.state_file, &spec) {
-        Ok(a) => a,
         Err(e) => return fail(&shared, e),
     };
     let mut counters = RetryCounters::default();
@@ -457,9 +507,7 @@ fn run(ctx: TunnelCtx, spec: TunnelSpec, stop: CancelToken, shared: Arc<Shared>)
         if counters.attempt == 0 {
             shared.set(TunnelState::Starting);
         }
-        let mut req = ScriptRequest::new(RUN_SSH).args(args.clone()).stdin_pipe();
-        req.env = ctx.base_env.clone();
-        let mut child = match ctx.host.spawn(req) {
+        let mut child = match ctx.host.spawn(req.clone()) {
             Ok(c) => c,
             Err(e) => return fail(&shared, e),
         };
@@ -822,6 +870,19 @@ mod tests {
         let l = args.iter().position(|a| a == "-L").unwrap();
         assert_eq!(args[l + 1], "127.0.0.1:18000:127.0.0.1:8000");
         assert_eq!(args.last().unwrap(), "root@colab-runtime");
+    }
+
+    #[test]
+    fn windows_ssh_passes_quoted_paths_and_the_allocation_guard_to_python() {
+        let state = HostPath::new("C:/Data/it's 100%h/sessions.json");
+        let args = ssh_args_for(r"C:\My Tools\python.exe", &state, &spec(), true).unwrap();
+        assert_eq!(&args[..4], ["-N", "-T", "-F", "NUL"]);
+        assert!(args.contains(&"UserKnownHostsFile=NUL".to_owned()));
+        let guard = B64.encode(PROXY_GUARD_PY);
+        assert!(args.contains(&format!(
+            r#"ProxyCommand="C:/My Tools/python.exe" -P -c "{PYTHON_LOADER}" {guard} --config "C:/Data/it's 100%%h/sessions.json" ssh --proxy-mode -s "llm""#
+        )));
+        assert!(ssh_args_for("bad\"path", &state, &spec(), true).is_err());
     }
 
     #[test]

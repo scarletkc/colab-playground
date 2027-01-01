@@ -113,10 +113,16 @@ The app checks GitHub for a newer release, and installs it when you ask.
   [`Cargo.toml`](../Cargo.toml), or newer.
 - Linux build: `libxkbcommon-x11-dev` and `libfontconfig-dev` (Ubuntu package names). Windows and
   macOS need nothing beyond the Rust toolchain.
-- Real mode only: on Windows, WSL with a Linux distribution; inside it (or locally on macOS and
-  Linux) `bash`, `ssh` for port forwarding, a keyring the CLI can use, and either the Colab CLI
-  (`colab`, package `google-colab-cli`) or `uv` / `python3` to install it. Installing plugins from
-  a Git URL uses the `git` of the computer running the app (Git for Windows on Windows).
+- **Windows:** install `google-colab-cli` with uv or pip. On first launch the app looks for
+  `colab.exe` on `PATH` and in `%USERPROFILE%\.local\bin`. To choose it yourself, open
+  Settings → Colab CLI location, enter the full path to `colab.exe` and click Apply. Leave
+  the Python field blank unless the launcher uses a custom interpreter. Port forwarding uses
+  the Windows OpenSSH Client.
+- **WSL:** clear both paths or enter Linux paths to use the selected distribution. Windows and
+  WSL keep separate sign-ins and sessions. Stop runtimes started by the app before switching.
+- **Linux, macOS and WSL:** use `bash`, a keyring and the Colab CLI or `uv` / `python3` to install it.
+  Port forwarding uses `ssh`.
+- Installing plugins from a Git URL uses the computer's own `git`.
 
 ## Build and run
 
@@ -196,13 +202,14 @@ next start.
 - **Real-mode data** (not moved by that variable): `accounts.json` (no secrets), `ledger.json`
   (sessions the app started) and user plugins in `<OS data dir>/colab-playground` (the same folder
   as the settings on Windows and macOS, `${XDG_DATA_HOME:-~/.local/share}/colab-playground` on
-  Linux). Per-account CLI state files are under `~/.local/share/colab-playground/accounts/` where
-  the CLI runs (inside WSL on Windows; `$XDG_DATA_HOME` is honoured).
-- **Sign-ins and the Hugging Face token:** the keyring where the CLI runs (inside WSL on Windows).
-  On Windows the app keeps the WSL distribution running while it is open, so a password-protected
+  Linux). With `colab.exe`, the accounts, ledger and CLI state files live in the `windows` subfolder.
+  Otherwise the CLI state files live under `~/.local/share/colab-playground/accounts/` where the
+  CLI runs (`$XDG_DATA_HOME` is honoured).
+- **Sign-ins and the Hugging Face token:** the keyring where the CLI runs.
+  When using WSL the app keeps the distribution running while it is open, so a password-protected
   keyring asks to be unlocked once after WSL starts rather than at every background refresh.
-- **CLI location:** Settings → "Colab CLI location" picks the WSL distribution and, if detection
-  fails, the path of `colab` (its Python interpreter is optional and otherwise found from it).
+- **CLI location:** Settings → "Colab CLI location" lets you pick the executable, its Python
+  interpreter and, when using WSL, the distribution.
 - **Logs** go to standard error; `RUST_LOG` replaces the default filter
   `warn,colab_playground=info`. Release builds on Windows open no console window.
 - **The running copy:** `control-real.lock` and `control-mock.lock` mark it, and

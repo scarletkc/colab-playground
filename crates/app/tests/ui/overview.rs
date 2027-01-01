@@ -217,14 +217,18 @@ fn once_set_up_the_overview_shows_the_summary(cx: &mut TestAppContext) {
 }
 
 #[test]
-fn the_first_step_is_wsl_on_windows_and_shell_tools_elsewhere() {
+fn the_first_step_checks_only_the_environment_in_use() {
     let ready = |report: ProbeReport| Load::Ready(report);
     let accounts: Load<AccountsView> = Load::Idle;
     let no_distro = ProbeReport {
         wsl_installed: true,
         ..ProbeReport::default()
     };
-    let wsl = checklist(EnvironmentKind::Wsl, &ready(no_distro.clone()), &accounts);
+    let wsl = checklist(
+        Some(EnvironmentKind::Wsl),
+        &ready(no_distro.clone()),
+        &accounts,
+    );
     assert_eq!(wsl.steps[0].step, EnvironmentStep::Wsl);
     assert_eq!(
         wsl.steps[0].state,
@@ -234,7 +238,7 @@ fn the_first_step_is_wsl_on_windows_and_shell_tools_elsewhere() {
     assert_eq!(wsl.steps[1].state, StepState::Waiting);
 
     let shell = checklist(
-        EnvironmentKind::ShellTools,
+        Some(EnvironmentKind::ShellTools),
         &ready(ProbeReport {
             bash: Some("/bin/bash".into()),
             ..ProbeReport::default()
@@ -252,8 +256,20 @@ fn the_first_step_is_wsl_on_windows_and_shell_tools_elsewhere() {
         "no WSL step off Windows"
     );
 
-    let checking = checklist(EnvironmentKind::Wsl, &Load::Loading, &accounts);
+    let checking = checklist(Some(EnvironmentKind::Wsl), &Load::Loading, &accounts);
     assert_eq!(checking.steps[0].state, StepState::Checking);
+
+    let native = checklist(
+        None,
+        &ready(ProbeReport {
+            colab: Some("C:/Tools/colab.exe".into()),
+            ..ProbeReport::default()
+        }),
+        &accounts,
+    );
+    assert_eq!(native.steps[0].step, EnvironmentStep::Cli);
+    assert_eq!(native.steps[0].state, StepState::Done);
+    assert_eq!(native.steps[1].step, EnvironmentStep::SignIn);
 }
 
 #[gpui::test]

@@ -40,7 +40,7 @@ Concretely:
 
 Goals
 
-- Windows first (the Colab CLI runs inside WSL); macOS and Linux must build and behave the same.
+- Windows first (native CLI or WSL); macOS and Linux must build and behave the same.
   Platform-specific code is isolated behind `cfg` and one `Host` abstraction.
 - UI built from [Ely GPUI Components](https://github.com/ELY-Open-Source/Ely-GPUI-Components).
   Never hand-roll a widget Ely already ships. Layout glue with `div()` is fine.

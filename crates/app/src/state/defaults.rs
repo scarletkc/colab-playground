@@ -6,11 +6,11 @@
 
 use std::time::Duration;
 
-use colab_playground_core::{Defaults, provision::MAX_ATTEMPTS_CAP};
+use colab_playground_core::{Defaults, Host, provision::MAX_ATTEMPTS_CAP};
 use gpui::{AppContext, Context};
 
 use super::{AppState, InstallPhase, Op, SettingsFocus};
-use crate::{backend, route::Route};
+use crate::{backend, i18n::keys, route::Route};
 
 /// The shortest duration a defaults field accepts (zero would disable or spin).
 pub const MIN_DURATION: Duration = Duration::from_secs(1);
@@ -89,6 +89,23 @@ impl AppState {
         if self.settings.colab_path == colab && self.settings.colab_python == python {
             return;
         }
+        if matches!(self.source, backend::BackendSource::Real)
+            && self.uses_windows_cli() != colab.as_deref().is_some_and(Host::is_windows_executable)
+        {
+            // Switching keyrings would leave the old account's spending limits unwatched.
+            if self
+                .runtimes()
+                .ready()
+                .is_some_and(|view| view.runtimes.iter().any(|r| r.managed))
+            {
+                self.warn_host_paths(keys::HOST_RUNNING, cx);
+                return;
+            }
+            self.sessions = Default::default();
+            self.usage = Default::default();
+            self.plugin_run = None;
+            self.close_run_form(cx);
+        }
         self.settings.colab_path = colab;
         self.settings.colab_python = python;
         self.persist_settings(cx);
@@ -101,18 +118,15 @@ impl AppState {
         let typed = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
         let (colab, python) = (typed(colab), typed(python));
         if colab.is_none() && python.is_some() {
-            self.warn_host_paths(cx);
+            self.warn_host_paths(keys::HOST_INTERPRETER_ALONE, cx);
             return;
         }
         self.set_toolchain(colab, python, cx);
     }
 
-    fn warn_host_paths(&mut self, cx: &mut Context<Self>) {
-        let toast = ely_gpui_component::feedback::Toast::new(crate::i18n::tr(
-            cx,
-            crate::i18n::keys::HOST_INTERPRETER_ALONE,
-        ))
-        .severity(ely_gpui_component::primitives::Severity::Warning);
+    fn warn_host_paths(&mut self, message: &'static str, cx: &mut Context<Self>) {
+        let toast = ely_gpui_component::feedback::Toast::new(crate::i18n::tr(cx, message))
+            .severity(ely_gpui_component::primitives::Severity::Warning);
         self.toast(toast, cx);
     }
 

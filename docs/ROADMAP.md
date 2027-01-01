@@ -94,6 +94,6 @@ implementation of the `Backend` trait beside the CLI one and the mock.
   and stapling. The keys would live in Actions secrets.
 - Downloads for more targets: Windows and Linux on Arm64, macOS on Intel.
 - A plugin index (discover and update plugins from inside the app).
-- Native-Windows CLI support (without WSL), ADC / gcloud authentication.
+- ADC / gcloud authentication.
 - Operating sessions on a non-active account without switching (a per-operation account lock,
   as `colab-account-changer`'s pool does).

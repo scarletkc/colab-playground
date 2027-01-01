@@ -474,8 +474,6 @@ pub struct Cli {
     pub base_env: Vec<(String, String)>,
 }
 
-const RUN_COLAB: &str = r#"exec "$CPG_COLAB" "$@""#;
-
 /// How many more times `colab new` sends a request Colab answered with HTTP 502, 503 or 504,
 /// or never answered (google-colab-cli's `Client.assign`).
 const ASSIGN_RETRIES_ENV: &str = "COLAB_CLI_ASSIGN_RETRIES";
@@ -490,9 +488,8 @@ impl Cli {
     }
 
     pub fn request(&self, state: Option<&HostPath>, cmd: &CliCommand) -> Result<ScriptRequest> {
-        let mut req = ScriptRequest::new(RUN_COLAB).args(build_argv(state, cmd)?);
+        let mut req = ScriptRequest::program(&self.colab).args(build_argv(state, cmd)?);
         req.env = self.base_env.clone();
-        req.env.push(("CPG_COLAB".into(), self.colab.clone()));
         if matches!(cmd, CliCommand::New { .. }) {
             // Left to itself the CLI asks three more times over about three minutes and
             // says nothing until it gives up, so provisioning could not tell "no free

@@ -1,9 +1,7 @@
 //! Where commands run.
 //!
-//! [`Host`] is the single seam through which this crate spawns processes. It
-//! runs POSIX scripts either on the local machine ([`Host::Local`], unix only)
-//! or inside WSL ([`Host::Wsl`], Windows only), plus direct program launches on
-//! the local machine ([`Host::run_program`], used for `git`).
+//! The core launches processes through [`Host`]. Windows can run an
+//! executable directly or use WSL. Unix runs commands through Bash.
 //!
 //! # Script transport
 //!
@@ -30,7 +28,7 @@
 //!
 //! # Process trees
 //!
-//! Scripts run in their own process group (`process_group(0)` locally; job
+//! POSIX scripts run in their own process group (`process_group(0)` locally; job
 //! control in the bootstrap under WSL, which reports the group id on stderr).
 //! Killing a [`HostChild`] (explicitly, on cancellation, or on drop) sends
 //! `SIGTERM` and then `SIGKILL` to the whole group *on the host*, which also
@@ -53,7 +51,7 @@ use crate::error::{Error, ErrorKind, Result};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Host {
-    /// The local machine (POSIX shell). Script execution is unsupported on Windows.
+    /// The local machine. Windows requires an executable instead of a shell script.
     Local,
     /// A WSL distribution (Windows only). `None` means the default distribution.
     Wsl {
@@ -224,10 +222,11 @@ pub enum StdinMode {
     Pipe,
 }
 
-/// A POSIX script plus everything it receives. Values are never interpolated
+/// A program or POSIX script and its inputs. Values are never interpolated
 /// into the script text; read them from `"$1"`… or the environment.
 #[derive(Debug, Clone, Default)]
 pub struct ScriptRequest {
+    pub program: Option<String>,
     /// Script source (bash).
     pub script: String,
     /// Positional arguments (`$1`…).
@@ -243,6 +242,13 @@ pub struct ScriptRequest {
 }
 
 impl ScriptRequest {
+    pub fn program(program: impl Into<String>) -> Self {
+        Self {
+            program: Some(program.into()),
+            ..Default::default()
+        }
+    }
+
     pub fn new(script: impl Into<String>) -> Self {
         ScriptRequest {
             script: script.into(),
@@ -408,6 +414,17 @@ fn command_line_len(program: &str, args: &[String]) -> usize {
             .sum::<usize>()
 }
 
+// A PATH lookup can pick Git's POSIX ssh, which parses ProxyCommand differently.
+pub(crate) fn windows_openssh(name: &str) -> Result<String> {
+    std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .filter(|root| root.is_absolute())
+        .map(|root| root.join("System32/OpenSSH").join(format!("{name}.exe")))
+        .filter(|exe| exe.is_file())
+        .map(|exe| exe.to_string_lossy().into_owned())
+        .ok_or_else(|| Error::new(ErrorKind::NotInstalled).with("program", name))
+}
+
 impl Host {
     pub fn detect() -> Host {
         if cfg!(windows) {
@@ -417,8 +434,40 @@ impl Host {
         }
     }
 
-    pub(crate) fn is_local_posix(&self) -> bool {
-        matches!(self, Host::Local) && !cfg!(windows)
+    /// A Windows path has a drive letter. Linux paths such as /mnt/c/colab.exe stay in WSL.
+    pub fn is_windows_executable(path: &str) -> bool {
+        let exe = std::path::Path::new(path);
+        cfg!(windows)
+            && path.as_bytes().get(1) == Some(&b':')
+            && exe.is_absolute()
+            && exe
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    }
+
+    /// Use an installed CLI on first launch without switching an existing WSL account.
+    pub fn installed_windows_cli() -> Option<String> {
+        if !cfg!(windows)
+            || crate::paths::default_local_data_dir()?
+                .join("accounts.json")
+                .exists()
+        {
+            return None;
+        }
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .chain(dirs::home_dir().map(|h| h.join(".local/bin")))
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join("colab.exe"))
+            .find(|exe| exe.to_str().is_some_and(Self::is_windows_executable) && exe.is_file())
+            .and_then(|exe| exe.into_os_string().into_string().ok())
+    }
+
+    pub(crate) fn is_windows_local(&self) -> bool {
+        cfg!(windows) && *self == Host::Local
+    }
+
+    pub(crate) fn is_local(&self) -> bool {
+        matches!(self, Host::Local)
     }
 
     /// Computes how a script would be launched, without spawning anything.
@@ -426,14 +475,42 @@ impl Host {
     /// `job` runs the script in its own process group (always used by
     /// [`Host::run`] and [`Host::spawn`]).
     pub fn invocation(&self, req: &ScriptRequest, job: bool) -> Result<Invocation> {
+        if let Some(program) = &req.program {
+            if self.is_windows_local() {
+                // Restrict CreateProcess to absolute executables. Batch files can invoke cmd.exe.
+                if !Self::is_windows_executable(program) {
+                    return Err(Error::invalid(
+                        "program",
+                        "expected an absolute path to an executable",
+                    ));
+                }
+                validate_env_keys(&req.env)?;
+                let mut env = req.env.clone();
+                env.push(("PYTHONUTF8".into(), "1".into()));
+                return Ok(Invocation {
+                    program: program.clone(),
+                    args: req.args.clone(),
+                    env,
+                    env_remove: Vec::new(),
+                    no_window: true,
+                    process_group: false,
+                });
+            }
+            // Keep the existing shell, environment and process group on Unix and WSL.
+            let mut shell = ScriptRequest::new(r#"exec "$@""#)
+                .arg(program)
+                .args(req.args.iter().cloned());
+            shell.env.clone_from(&req.env);
+            shell.login_shell = req.login_shell;
+            return self.invocation(&shell, job);
+        }
         match self {
             Host::Local => {
                 if cfg!(windows) {
                     // `bash` on Windows usually resolves to System32\bash.exe, the
                     // WSL launcher. Never run it implicitly.
-                    return Err(Error::new(ErrorKind::Unsupported).detail(
-                        "POSIX scripts cannot run on a Windows Host::Local; use Host::Wsl",
-                    ));
+                    return Err(Error::new(ErrorKind::Unsupported)
+                        .detail("Windows requires a program, not a POSIX script"));
                 }
                 validate_env_keys(&req.env)?;
                 let flag = if req.login_shell { "-lc" } else { "-c" };
@@ -538,7 +615,16 @@ impl Host {
             StdinMode::Bytes(b) => (Stdio::piped(), Some(b)),
             StdinMode::Pipe => (Stdio::piped(), None),
         };
-        let mut child = spawn_invocation(&inv, stdin_cfg).map_err(|e| match (self, e.kind()) {
+        let mut command = invocation_command(&inv, stdin_cfg);
+        #[cfg(windows)]
+        if self.is_windows_local() {
+            use std::os::windows::process::CommandExt as _;
+            // The CLI launcher must join our job before it can start Python.
+            command.creation_flags(
+                CREATE_NO_WINDOW | windows_sys::Win32::System::Threading::CREATE_SUSPENDED,
+            );
+        }
+        let mut child = command.spawn().map_err(|e| match (self, e.kind()) {
             (Host::Wsl { .. }, std::io::ErrorKind::NotFound) => {
                 Error::new(ErrorKind::WslUnavailable).detail(e.to_string())
             }
@@ -557,13 +643,12 @@ impl Host {
         }
         let wsl = matches!(self, Host::Wsl { .. });
         let initial_pgid = inv.process_group.then(|| child.id());
-        Ok(HostChild::start(
-            self.clone(),
-            child,
-            stdin,
-            wsl,
-            initial_pgid,
-        ))
+        let child = HostChild::start(self.clone(), child, stdin, wsl, initial_pgid);
+        #[cfg(windows)]
+        if self.is_windows_local() {
+            return child.resume_in_job();
+        }
+        Ok(child)
     }
 
     /// Runs `program` directly (no shell) on the local machine. Only valid for
@@ -652,9 +737,7 @@ impl Host {
         Ok(report)
     }
 
-    /// Probes host tools alongside a configured `colab` toolchain in one host
-    /// script, skipping PATH `colab` discovery and combining resolution,
-    /// `colab version`, and the `keyring` import check.
+    /// A configured CLI takes precedence over any other installation on PATH.
     pub(crate) fn probe_with_toolchain(
         &self,
         configured: &Toolchain,
@@ -663,6 +746,29 @@ impl Host {
     ) -> Result<ConfiguredProbe> {
         if cancel.is_cancelled() {
             return Err(Error::new(ErrorKind::Cancelled));
+        }
+        if self.is_windows_local() {
+            let toolchain = configured.resolve(self, env, cancel)?;
+            let run = |program: &str, args: &[&str]| {
+                let mut req = ScriptRequest::program(program)
+                    .args(args.iter().copied())
+                    .timeout(Duration::from_secs(60));
+                req.env = env.to_vec();
+                self.run_quiet(req, cancel)
+            };
+            let version = run(&toolchain.colab, &["version"])?;
+            let report = ProbeReport {
+                keyring_ok: run(&toolchain.helper_python, &["-P", "-c", "import keyring"])?
+                    .success(),
+                ssh: windows_openssh("ssh").ok(),
+                ssh_keygen: windows_openssh("ssh-keygen").ok(),
+                ..ProbeReport::default()
+            };
+            return Ok(ConfiguredProbe::Ready {
+                report,
+                toolchain,
+                version,
+            });
         }
         let (mut report, host_ready) = self.probe_wsl(cancel)?;
         if !host_ready {
@@ -970,10 +1076,52 @@ impl Toolchain {
         self.helper_python.is_empty()
     }
 
+    fn resolve_windows(&self) -> Result<Toolchain> {
+        if !Host::is_windows_executable(&self.colab) {
+            return Err(colab_path_error(&self.colab, "not_absolute", None));
+        }
+        if !std::path::Path::new(&self.colab).is_file() {
+            return Err(colab_path_error(&self.colab, "not_found", None));
+        }
+        let mut tools = self.clone();
+        if self.needs_resolution() {
+            // uv and pip embed the interpreter's shebang in their Windows launchers.
+            // shortcut: scan the first 4 MiB, use the explicit Python path for larger wrappers.
+            let mut bytes = Vec::new();
+            std::fs::File::open(&self.colab)?
+                .take(4 * 1024 * 1024)
+                .read_to_end(&mut bytes)?;
+            tools.helper_python = bytes
+                .split(|&b| b == b'\n')
+                .find_map(|line| {
+                    let start = line.windows(2).rposition(|s| s == b"#!")?;
+                    let path = std::str::from_utf8(&line[start + 2..])
+                        .ok()?
+                        .trim()
+                        .trim_matches('"');
+                    (Host::is_windows_executable(path)
+                        && std::path::Path::new(path)
+                            .file_name()?
+                            .eq_ignore_ascii_case("python.exe"))
+                    .then(|| path.to_owned())
+                })
+                .ok_or_else(|| colab_path_error(&self.colab, "no_python_shebang", None))?;
+        }
+        if !Host::is_windows_executable(&tools.helper_python)
+            || !std::path::Path::new(&tools.helper_python).is_file()
+        {
+            return Err(colab_path_error(
+                &self.colab,
+                "interpreter_missing",
+                Some(&tools.helper_python),
+            ));
+        }
+        Ok(tools)
+    }
+
     /// Checks `colab` on the host (absolute, exists, executable, a Python
     /// entry script) and fills in `helper_python` from its shebang (also the
-    /// `uv` / pip `#!/bin/sh` launcher form). Runs no Python. Spawns a host
-    /// script: real mode only. Failures are `InvalidInput` with
+    /// uv / pip launchers). Runs no Python. Failures are `InvalidInput` with
     /// `field = "colab_path"`, `value`, and `reason`: `not_absolute`,
     /// `not_found`, `not_a_file`, `not_executable`, `no_python_shebang`, or
     /// `interpreter_missing` (with `interpreter`).
@@ -983,6 +1131,9 @@ impl Toolchain {
         env: &[(String, String)],
         cancel: &CancelToken,
     ) -> Result<Toolchain> {
+        if host.is_windows_local() {
+            return self.resolve_windows();
+        }
         if !self.needs_resolution() {
             return Ok(self.clone());
         }
@@ -1002,7 +1153,7 @@ impl Toolchain {
 fn colab_path_error(path: &str, reason: &str, interpreter: Option<&str>) -> Error {
     let what = match reason {
         "not_absolute" => "give the absolute path of the colab executable on the host",
-        "not_found" => "no file at this path on the host; check the path (inside WSL on Windows)",
+        "not_found" => "no file at this path on the host; check the path",
         "not_a_file" => "the path is not a regular file",
         "not_executable" => {
             "the file is not executable (chmod +x, or point at the installed entry script)"
@@ -1194,6 +1345,10 @@ fn parse_login_env_delta(
 }
 
 fn spawn_invocation(inv: &Invocation, stdin: Stdio) -> std::io::Result<Child> {
+    invocation_command(inv, stdin).spawn()
+}
+
+fn invocation_command(inv: &Invocation, stdin: Stdio) -> Command {
     let mut cmd = Command::new(&inv.program);
     cmd.args(&inv.args)
         .stdin(stdin)
@@ -1219,7 +1374,7 @@ fn spawn_invocation(inv: &Invocation, stdin: Stdio) -> std::io::Result<Child> {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
     }
-    cmd.spawn()
+    cmd
 }
 
 fn exit_status_code(status: std::process::ExitStatus, direct: bool) -> Option<i32> {
@@ -1244,6 +1399,8 @@ pub struct HostChild {
     pgid: Arc<Mutex<Option<u32>>>,
     exit: Option<Option<i32>>,
     direct: bool,
+    #[cfg(windows)]
+    job: Option<std::os::windows::io::OwnedHandle>,
 }
 
 impl std::fmt::Debug for HostChild {
@@ -1280,7 +1437,41 @@ impl HostChild {
             pgid,
             exit: None,
             direct: false,
+            #[cfg(windows)]
+            job: None,
         }
+    }
+
+    #[cfg(windows)]
+    fn resume_in_job(mut self) -> Result<Self> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use std::os::windows::process::ChildExt as _;
+        use windows_sys::Win32::System::{JobObjects::*, Threading::ResumeThread};
+
+        // On failure Drop must reap the suspended child without waiting for a POSIX group.
+        self.direct = true;
+        let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if raw.is_null() {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        // The unnamed job has a single, non-inheritable handle owned by this child.
+        let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if unsafe {
+            SetInformationJobObject(
+                raw,
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size_of_val(&limits) as u32,
+            ) == 0
+                || AssignProcessToJobObject(raw, self.child.as_raw_handle()) == 0
+                || ResumeThread(self.child.main_thread_handle().as_raw_handle()) == u32::MAX
+        } {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        self.job = Some(job);
+        Ok(self)
     }
 
     /// Waits up to `timeout` for the next output line. `Err(Disconnected)`
@@ -1351,6 +1542,9 @@ impl HostChild {
 
     /// Kills the process tree (idempotent).
     pub fn kill(&mut self) {
+        // A launcher can exit before its descendants.
+        #[cfg(windows)]
+        drop(self.job.take());
         if self.try_wait().is_some() {
             return;
         }
@@ -1911,11 +2105,44 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn local_scripts_are_unsupported_on_windows() {
-        let err = Host::Local
-            .invocation(&ScriptRequest::new("true"), true)
-            .unwrap_err();
-        assert!(err.is(ErrorKind::Unsupported));
+    fn windows_cli_requires_an_explicit_local_executable() {
+        assert!(Host::is_windows_executable(r"C:\User Files\colab.exe"));
+        assert!(Host::is_windows_executable("D:/工具/colab.EXE"));
+        for path in [
+            "",
+            "colab.exe",
+            "C:colab.exe",
+            "/home/user/colab",
+            "/mnt/c/colab.exe",
+        ] {
+            assert!(!Host::is_windows_executable(path));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_cli_resolves_the_launcher_and_passes_paths_verbatim() {
+        let dir = tempfile::tempdir().unwrap();
+        let python = dir.path().join("Python 工具").join("python.exe");
+        std::fs::create_dir(python.parent().unwrap()).unwrap();
+        std::fs::write(&python, b"MZ").unwrap();
+        let launcher = dir.path().join("colab.exe");
+        std::fs::write(&launcher, format!("MZ\0#!\"{}\"\nPK", python.display())).unwrap();
+        let cancel = CancelToken::new();
+        let tc = Toolchain::from_colab_path(launcher.to_str().unwrap())
+            .resolve(&Host::Local, &[], &cancel)
+            .unwrap();
+        assert_eq!(std::path::Path::new(&tc.helper_python), python);
+        let req =
+            ScriptRequest::program(&tc.colab).args(["upload", "C:/my file.txt", "/tmp/远程 path"]);
+        let inv = Host::Local.invocation(&req, true).unwrap();
+        assert_eq!(inv.program, tc.colab);
+        assert_eq!(inv.args, req.args);
+        assert!(
+            Host::Local
+                .invocation(&ScriptRequest::new("true"), true)
+                .is_err()
+        );
     }
 
     #[test]

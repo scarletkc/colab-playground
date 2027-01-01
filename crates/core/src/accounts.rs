@@ -278,12 +278,12 @@ impl HelperWorker {
         base_env: &[(String, String)],
         source: &str,
     ) -> Result<Self> {
-        let mut req = ScriptRequest::new(RUN_HELPER)
+        let mut req = ScriptRequest::program(python)
+            .args(["-P", "-c", HELPER_LOADER])
             .arg("serve")
             .stdin_pipe()
             .timeout(HELPER_TIMEOUT);
         req.env = base_env.to_vec();
-        req.env.push(("CPG_PY".into(), python.to_owned()));
         let mut child = host.spawn(req)?;
         let mut pipe = child
             .take_stdin()
@@ -417,10 +417,10 @@ pub struct Helper {
 /// therefore never appear in argv or the environment). `-P` keeps the working
 /// directory out of the module path, where a file such as `json.py` would stand
 /// in for the module of that name.
-const RUN_HELPER: &str = r#"exec "$CPG_PY" -P -c 'import sys
+const HELPER_LOADER: &str = r#"import sys
 n = int(sys.stdin.buffer.readline())
 src = sys.stdin.buffer.read(n)
-exec(compile(src, "account_helper.py", "exec"), {"__name__": "__main__"})' "$@""#;
+exec(compile(src, "account_helper.py", "exec"), {"__name__": "__main__"})"#;
 
 impl Helper {
     /// A helper using `python` (the CLI's interpreter) on `host`.
@@ -444,13 +444,13 @@ impl Helper {
         let mut stdin = format!("{}\n", self.source.len()).into_bytes();
         stdin.extend_from_slice(self.source.as_bytes());
         stdin.extend_from_slice(input);
-        let mut req = ScriptRequest::new(RUN_HELPER)
+        let mut req = ScriptRequest::program(&self.python)
+            .args(["-P", "-c", HELPER_LOADER])
             .arg(op)
             .args(args.iter().cloned())
             .stdin_bytes(stdin)
             .timeout(HELPER_TIMEOUT);
         req.env = self.base_env.clone();
-        req.env.push(("CPG_PY".into(), self.python.clone()));
         req
     }
 
@@ -951,7 +951,7 @@ mod tests {
     fn helper_request_feeds_source_on_stdin() {
         let h = Helper::new(Host::Wsl { distro: None }, "/venv/bin/python", vec![]);
         let req = h.request("use", &["a1".into()]);
-        assert_eq!(req.args, ["use", "a1"]);
+        assert_eq!(req.args, ["-P", "-c", HELPER_LOADER, "use", "a1"]);
         let crate::host::StdinMode::Bytes(stdin) = &req.stdin else {
             panic!("stdin")
         };
@@ -970,10 +970,7 @@ mod tests {
         assert!(!req.env.iter().any(|(_, v)| v.contains("hf_secret")));
         assert!(validate_secret_name("hf_token").is_ok());
         assert!(validate_secret_name("HF").is_err());
-        assert!(
-            req.env
-                .contains(&("CPG_PY".into(), "/venv/bin/python".into()))
-        );
+        assert_eq!(req.program.as_deref(), Some("/venv/bin/python"));
         // Must fit through wsl.exe: the helper source is not on the command line.
         assert!(h.host.invocation(&req, true).is_ok());
     }
@@ -984,7 +981,7 @@ mod tests {
         let secrets = vec!["hf_TOPSECRET".to_owned(), "sk-'quoted\"".to_owned()];
         let input = serde_json::to_vec(&secrets).unwrap();
         let req = h.request_with_input("history-redact", &["llama-cpp-1a2b".into()], &input);
-        assert_eq!(req.args, ["history-redact", "llama-cpp-1a2b"]);
+        assert_eq!(&req.args[3..], ["history-redact", "llama-cpp-1a2b"]);
         let crate::host::StdinMode::Bytes(stdin) = &req.stdin else {
             panic!("stdin")
         };

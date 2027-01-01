@@ -219,7 +219,7 @@ From the CLI's source, 0.8.0 and 0.8.1, where nothing else is said.
   hidden folder or file in it. A download of a folder is refused.
 - `download` writes a notebook (`.ipynb`) as JSON formatted anew, so it is not the same file byte
   for byte.
-- Both open their local file from where the CLI runs, which is inside WSL on Windows.
+- Both open the local file where the CLI runs. On Windows that can be Windows itself or WSL.
 
 ## `colab ssh`
 
