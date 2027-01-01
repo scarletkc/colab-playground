@@ -236,7 +236,8 @@ pub fn mount_request(
     session: &str,
 ) -> Result<ScriptRequest> {
     validate_session_name(session)?;
-    let mut req = ScriptRequest::new(r#"exec "$CPG_PYTHON" -P -c "$CPG_LOADER" "$@""#)
+    let mut req = ScriptRequest::program(python)
+        .args(["-P", "-c", crate::tunnel::PYTHON_LOADER])
         .args([
             B64.encode(DRIVE_MOUNT_PY),
             "--config".to_owned(),
@@ -247,9 +248,6 @@ pub fn mount_request(
         ])
         .stdin_pipe();
     req.env = cli.base_env.clone();
-    req.env.push(("CPG_PYTHON".into(), python.to_owned()));
-    req.env
-        .push(("CPG_LOADER".into(), crate::tunnel::PYTHON_LOADER.to_owned()));
     Ok(req)
 }
 
@@ -618,9 +616,12 @@ mod tests {
         );
         let state = HostPath::new("/d/accounts/a1/sessions.json");
         let req = mount_request(&cli, "/x/python", &state, "llama-cpp-1a2b").unwrap();
-        assert_eq!(B64.decode(&req.args[0]).unwrap(), DRIVE_MOUNT_PY.as_bytes());
+        assert_eq!(req.program.as_deref(), Some("/x/python"));
+        let (loader, args) = req.args.split_at(3);
+        assert_eq!(loader, ["-P", "-c", crate::tunnel::PYTHON_LOADER]);
+        assert_eq!(B64.decode(&args[0]).unwrap(), DRIVE_MOUNT_PY.as_bytes());
         assert_eq!(
-            &req.args[1..],
+            &args[1..],
             [
                 "--config",
                 "/d/accounts/a1/sessions.json",
@@ -630,7 +631,6 @@ mod tests {
             ]
         );
         assert!(req.env.contains(&("HOME".into(), "/h".into())));
-        assert!(req.env.contains(&("CPG_PYTHON".into(), "/x/python".into())));
         assert_eq!(req.stdin, crate::host::StdinMode::Pipe);
         // The wrapper travels on the command line, which WSL keeps short.
         let wsl = crate::Host::Wsl { distro: None };

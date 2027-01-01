@@ -80,7 +80,7 @@ deployment.
 ## Get it
 
 Download the file for your computer with the buttons above, or run from source with a Rust
-toolchain. On Windows the Colab CLI runs inside WSL.
+toolchain. On Windows, use an [installed Windows CLI or WSL](docs/USAGE.md#requirements).
 
 ```sh
 cargo run -p colab-playground              # demo data: no Google account, nothing billed

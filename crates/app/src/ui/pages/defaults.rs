@@ -240,7 +240,7 @@ pub fn host_section(
     let busy = !state.can_change_host();
     let mut section =
         SettingsSection::new(tr(cx, keys::HOST_TITLE)).description(tr(cx, keys::HOST_DESCRIPTION));
-    if platform::uses_wsl() {
+    if platform::uses_wsl() && !state.uses_windows_cli() {
         let distros: Vec<String> = state
             .probe()
             .ready()

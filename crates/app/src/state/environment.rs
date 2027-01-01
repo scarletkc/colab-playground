@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use colab_playground_core::{
-    Error, ErrorKind,
+    Error, ErrorKind, Host,
     accounts::AccountsView,
     backend::InstallMethod,
     host::{Line, ProbeReport},
@@ -83,28 +83,34 @@ impl Checklist {
     }
 }
 
-/// The checklist for what is known: `environment` says whether the first step is WSL (Windows)
-/// or shell tools. A pure function, so every platform's variant is tested on any host.
+/// A native Windows executable needs no shell setup step.
 pub fn checklist(
-    environment: EnvironmentKind,
+    environment: Option<EnvironmentKind>,
     probe: &Load<ProbeReport>,
     accounts: &Load<AccountsView>,
 ) -> Checklist {
-    let first = match environment {
+    let first = environment.map(|env| match env {
         EnvironmentKind::Wsl => EnvironmentStep::Wsl,
         EnvironmentKind::ShellTools => EnvironmentStep::ShellTools,
-    };
+    });
     let checking = matches!(probe, Load::Idle | Load::Loading);
     let (env_state, cli_state) = match probe {
+        Load::Idle | Load::Loading if first.is_none() => (StepState::Done, StepState::Checking),
         Load::Idle | Load::Loading => (StepState::Checking, StepState::Waiting),
+        Load::Failed(error) if first.is_none() => {
+            (StepState::Done, StepState::Failed(error.clone()))
+        }
         Load::Failed(error) if error.is(ErrorKind::NotInstalled) => {
             (StepState::Done, StepState::Todo)
         }
         Load::Failed(error) => (StepState::Failed(error.clone()), StepState::Waiting),
         Load::Ready(report) => {
             let env_ok = match environment {
-                EnvironmentKind::Wsl => report.wsl_installed && !report.wsl_distros.is_empty(),
-                EnvironmentKind::ShellTools => report.bash.is_some(),
+                Some(EnvironmentKind::Wsl) => {
+                    report.wsl_installed && !report.wsl_distros.is_empty()
+                }
+                Some(EnvironmentKind::ShellTools) => report.bash.is_some(),
+                None => true,
             };
             match (env_ok, report.colab.is_some()) {
                 (false, _) => (StepState::Todo, StepState::Waiting),
@@ -123,22 +129,22 @@ pub fn checklist(
             Load::Ready(_) => StepState::Todo,
         }
     };
-    Checklist {
-        steps: vec![
-            Step {
-                step: first,
-                state: env_state,
-            },
-            Step {
-                step: EnvironmentStep::Cli,
-                state: cli_state,
-            },
-            Step {
-                step: EnvironmentStep::SignIn,
-                state: sign_in,
-            },
-        ],
+    let mut steps = Vec::new();
+    if let Some(step) = first {
+        steps.push(Step {
+            step,
+            state: env_state,
+        });
     }
+    steps.push(Step {
+        step: EnvironmentStep::Cli,
+        state: cli_state,
+    });
+    steps.push(Step {
+        step: EnvironmentStep::SignIn,
+        state: sign_in,
+    });
+    Checklist { steps }
 }
 
 /// Ways to install the CLI on this host, recommended first: `uv` when present, otherwise its
@@ -211,12 +217,18 @@ impl AppState {
         colab_playground_core::cli::cli_version_below_min(version).then_some(version)
     }
 
+    pub(crate) fn uses_windows_cli(&self) -> bool {
+        matches!(self.source, crate::backend::BackendSource::Real)
+            && self
+                .settings
+                .colab_path
+                .as_deref()
+                .is_some_and(Host::is_windows_executable)
+    }
+
     pub fn checklist(&self) -> Checklist {
-        checklist(
-            crate::platform::environment_kind(),
-            &self.probe,
-            &self.accounts,
-        )
+        let environment = (!self.uses_windows_cli()).then(crate::platform::environment_kind);
+        checklist(environment, &self.probe, &self.accounts)
     }
 
     /// Probes the host, then (with the CLI present) lists accounts and fetches usage. Plugins

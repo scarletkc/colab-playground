@@ -145,13 +145,26 @@ const SLOT_TIMEOUT: Duration = Duration::from_secs(5);
 impl RealBackend {
     /// Loads app-side files and removes what an earlier run left in the plugin staging
     /// directory; spawns nothing.
-    pub fn new(cfg: RealConfig) -> Result<RealBackend> {
+    pub fn new(mut cfg: RealConfig) -> Result<RealBackend> {
         std::fs::create_dir_all(&cfg.local_dir)?;
         let probe_layout = DataLayout::new(cfg.local_dir.clone(), HostPath::new("/"));
         clear_staging(&probe_layout.staging_dir());
+        let mut accounts = probe_layout.clone();
+        if cfg
+            .toolchain
+            .as_ref()
+            .is_some_and(|t| Host::is_windows_executable(&t.colab))
+        {
+            cfg.host = Host::Local;
+            // Saved accounts and sessions belong to the keyring that holds their tokens.
+            accounts.local.push("windows");
+            cfg.host_dir = Some(HostPath::new(
+                accounts.local.to_string_lossy().replace('\\', "/"),
+            ));
+        }
         let state = State {
-            accounts: AccountStore::load(&probe_layout.accounts_json())?,
-            ledger: Ledger::load(&probe_layout.ledger_json())?,
+            accounts: AccountStore::load(&accounts.accounts_json())?,
+            ledger: Ledger::load(&accounts.ledger_json())?,
             plugins: PluginStore::load(
                 Some(&probe_layout.plugins_dir()),
                 Some(&probe_layout.plugins_json()),
@@ -395,13 +408,23 @@ impl Inner {
         let email = helper.adopt(&id, cancel)?;
         if existing.is_none() {
             let layout = self.layout(cancel)?;
-            let mut req =
-                ScriptRequest::new(COPY_DEFAULT_STATE).arg(layout.account_state(&id).as_str());
-            req.env = self.cfg.base_env.clone();
-            let _ = self
-                .cfg
-                .host
-                .run_quiet(req.timeout(Duration::from_secs(60)), cancel);
+            let dest = layout.account_state(&id);
+            if self.cfg.host.is_windows_local() {
+                // The native CLI uses the Windows profile, even when HOME points elsewhere.
+                if let Some(home) = dirs::home_dir()
+                    && !std::path::Path::new(dest.as_str()).exists()
+                    && let Ok(bytes) = std::fs::read(home.join(".config/colab-cli/sessions.json"))
+                {
+                    let _ = self.fs().write(&dest, &bytes, cancel);
+                }
+            } else {
+                let mut req = ScriptRequest::new(COPY_DEFAULT_STATE).arg(dest.as_str());
+                req.env = self.cfg.base_env.clone();
+                let _ = self
+                    .cfg
+                    .host
+                    .run_quiet(req.timeout(Duration::from_secs(60)), cancel);
+            }
         }
         let now = self.now();
         let account = Account {

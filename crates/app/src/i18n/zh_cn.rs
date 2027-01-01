@@ -239,7 +239,7 @@ pub(super) const MESSAGES: Messages = &[
     (STEP_WSL_DONE, "将使用 {distro}。"),
     (
         STEP_WSL_TODO,
-        "Colab CLI 需要在 WSL 中运行。请安装 WSL 和一个 Linux 发行版，然后重新检查。",
+        "在设置中填写 Windows 版 colab.exe 的完整路径，或在 WSL 中安装 Linux 发行版",
     ),
     (STEP_SHELL_TITLE, "命令行工具"),
     (STEP_SHELL_DONE, "已找到 bash 和 ssh。"),
@@ -484,6 +484,10 @@ pub(super) const MESSAGES: Messages = &[
         "请同时填写 colab 路径，或把解释器留空。",
     ),
     (HOST_MOCK_NOTE, "演示数据不使用这些设置。"),
+    (
+        HOST_RUNNING,
+        "切换 Windows 和 WSL 前，请先停止本应用启动的运行时",
+    ),
     (HOST_BUSY, "请等待当前任务完成。"),
     // 错误
     (ERR_UNKNOWN, "出现了问题（{kind}）。"),

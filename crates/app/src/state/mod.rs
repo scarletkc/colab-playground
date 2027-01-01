@@ -278,7 +278,10 @@ pub fn appearance_pref(appearance: Appearance) -> AppearancePref {
 impl AppState {
     /// Call once, after Ely's `init`.
     pub fn init(options: StateOptions, cx: &mut App) -> Entity<AppState> {
-        let loaded = options.store.load();
+        let mut loaded = options.store.load();
+        if loaded.outcome == LoadOutcome::Missing && matches!(options.source, BackendSource::Real) {
+            loaded.settings.colab_path = colab_playground_core::Host::installed_windows_cli();
+        }
         let language = i18n::resolve(loaded.settings.language, options.os_locale.as_deref());
         i18n::install(language, cx);
         let system_mode = Mode::from(cx.window_appearance());

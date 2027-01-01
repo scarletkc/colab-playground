@@ -229,8 +229,8 @@ then whenever `/slots` reports a request in progress.
   removes `PLUGIN_*` variables from the kernel's environment right after
   starting the script.
   - The Colab CLI records executed cells locally, these values included (in
-    base64), in `~/.config/colab-cli/history/<session>.jsonl` (inside WSL on
-    Windows). The app redacts the secrets from that file immediately afterwards.
+    base64), in `~/.config/colab-cli/history/<session>.jsonl` where the CLI runs.
+    The app redacts the secrets from that file immediately afterwards.
     This is best effort: the file is rewritten atomically with owner-only
     permissions, and a failure is shown as a warning in the run log without
     stopping the run.

@@ -260,7 +260,7 @@ pub(super) const MESSAGES: Messages = &[
     (STEP_WSL_DONE, "{distro} 배포판을 사용합니다."),
     (
         STEP_WSL_TODO,
-        "Colab CLI는 WSL 안에서 실행됩니다. WSL과 Linux 배포판을 설치한 다음 다시 확인하십시오.",
+        "설정에 Windows용 colab.exe의 전체 경로를 입력하거나 WSL에 Linux 배포판을 설치하세요.",
     ),
     (STEP_SHELL_TITLE, "셸 도구"),
     (STEP_SHELL_DONE, "bash와 ssh를 사용할 수 있습니다."),
@@ -538,6 +538,10 @@ pub(super) const MESSAGES: Messages = &[
         "colab 경로도 설정하거나 인터프리터를 비워 두십시오.",
     ),
     (HOST_MOCK_NOTE, "데모 데이터는 이 설정을 사용하지 않습니다."),
+    (
+        HOST_RUNNING,
+        "Windows와 WSL 간에 전환하기 전에 이 앱에서 시작한 런타임을 중지하세요.",
+    ),
     (HOST_BUSY, "현재 작업이 끝날 때까지 기다리십시오."),
     // Errors
     (ERR_UNKNOWN, "문제가 발생했습니다({kind})."),

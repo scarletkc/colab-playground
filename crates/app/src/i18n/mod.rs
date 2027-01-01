@@ -317,6 +317,7 @@ catalog_keys! {
     HOST_APPLY => "app.host.apply",
     HOST_INTERPRETER_ALONE => "app.host.interpreter_alone",
     HOST_MOCK_NOTE => "app.host.mock_note",
+    HOST_RUNNING => "app.host.running",
     HOST_BUSY => "app.host.busy",
     // Errors (one per core ErrorKind) and next steps
     ERR_UNKNOWN => "app.err.unknown",

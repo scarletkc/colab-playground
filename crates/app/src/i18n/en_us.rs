@@ -272,7 +272,7 @@ pub(super) const MESSAGES: Messages = &[
     (STEP_WSL_DONE, "Using {distro}."),
     (
         STEP_WSL_TODO,
-        "The Colab CLI runs inside WSL. Install WSL with a Linux distribution, then check again.",
+        "Enter the full path to colab.exe in Settings, or install a Linux distribution in WSL.",
     ),
     (STEP_SHELL_TITLE, "Shell tools"),
     (STEP_SHELL_DONE, "bash and ssh are available."),
@@ -562,6 +562,10 @@ pub(super) const MESSAGES: Messages = &[
         "Set the colab path too, or leave the interpreter empty.",
     ),
     (HOST_MOCK_NOTE, "Demo data ignores these settings."),
+    (
+        HOST_RUNNING,
+        "Stop the runtimes started by this app before switching between Windows and WSL.",
+    ),
     (HOST_BUSY, "Wait for the current task to finish."),
     // Errors
     (ERR_UNKNOWN, "Something went wrong ({kind})."),
